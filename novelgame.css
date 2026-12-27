@@ -1,137 +1,66 @@
-/* --- リセット & レトロ風 --- */
-* {
-  margin: 0;
-  padding: 0;
-  box-sizing: border-box;
-}
+/* レトロ風の既存デザインを維持しつつ、モバイルでも遊べるレイアウトにする。 */
+* { box-sizing: border-box; }
 
 body {
+  margin: 0;
   background: #000;
   color: #0f0;
-  font-family: 'Press Start 2P', monospace;
+  font-family: monospace;
   font-size: 14px;
-  line-height: 1.5;
-  display: flex;
-  flex-direction: column;
-  min-height: 100vh;
-  align-items: center;
-  justify-content: flex-start;
+  line-height: 1.6;
 }
 
-/* --- ゲーム画面 --- */
 #container {
-  display: flex;
-  flex-direction: row;  /* 左：ログ / 右：ゲーム本体 */
-  width: 100%;
-  height: 500px;
-  max-width: 1200px;
-  margin: 20px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  grid-template-areas: "log game";
   gap: 20px;
+  max-width: 1200px;
+  margin: 20px auto;
+  padding: 0 16px;
 }
 
-/* 左カラム：ログ */
-#log {
-  flex: 5px;
+#game, #log-panel {
+  min-width: 0;
   background: #111;
-  padding: 8px;         /* 少し余裕を減らす */
-  margin: 2px;
   border: 2px solid #0f0;
   border-radius: 8px;
-  overflow-y: auto;
-  max-height: 800vh;
-  font-size: 0.85em;
-  box-shadow: 0 0 6px #0f0 inset;
-  display: flex;
-  flex-direction: column-reverse; /* 新しい要素を上に積む */
-  gap: 2px;           /* 行間を狭める */
-}
-
-#log div {
-  margin: 0;
-  padding: 1px 0;     /* 内側余白を少なめに */
-  line-height: 1.2em; /* 高さを揃える */
-}
-
-
-.log-time {
-  color: #fff;
-  margin-right: 4px;
-  font-weight: bold;
-}
-
-.log-relay {
-  color: #0af;
-  font-weight: bold;
-}
-
-.log-success {
-  color: #0f0;
-}
-
-.log-fail {
-  color: #f33;
-}
-
-/* ゲームスタートボタン */
-#startBtn {
-  display: block;
-  margin: 50px auto;
-  padding: 15px 40px;
-  font-size: 1.2em;
-  font-family: "Courier New", monospace;
-  color: #fff;
-  background-color: #444;
-  border: 2px solid #888;
-  border-radius: 8px;
-  cursor: pointer;
-  text-align: center;
-  transition: 0.2s;
-}
-
-#startBtn:hover {
-  background-color: #666;
-  border-color: #aaa;
-}
-
-/* 右カラム：ゲーム本体 */
-#game {
-  flex: 2;
-  background: #111;
   padding: 16px;
-  border: 2px solid #0f0;
-  border-radius: 8px;
-  min-width: 400px;
   box-shadow: 0 0 6px #0f0 inset;
+  overflow-wrap: anywhere;
 }
 
-/* 本文エリア */
-#text {
-  white-space: pre-line; /* JSONの改行を反映 */
-  margin: 1em 0;
-  font-size: 1.2em;
-}
-
-/* 選択肢ボタン */
-#choices {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5em;
-}
+#game { grid-area: game; }
+#log-panel { grid-area: log; }
+#game h1 { margin: 0; font-size: 1.4rem; }
+#log-panel h2 { margin: 0 0 8px; font-size: 1rem; }
+.copyright, #nostr-status { font-size: .85rem; }
+.nostr-controls { border-bottom: 1px solid #285e28; padding-bottom: 8px; }
+#log { max-height: 440px; overflow-y: auto; font-size: .85em; }
+#log > div { padding: 3px 0; }
+.log-time { color: #fff; font-weight: bold; }
+#text { white-space: pre-wrap; margin: 1em 0; font-size: 1.2em; }
+#choices { display: flex; flex-direction: column; align-items: flex-start; gap: .5em; }
 
 .choice {
-  display: block;
-  margin: 10px 0;
-  padding: 15px;
-  width: 160px;
-  background: #055;
-  border-radius: 8px;
-  cursor: pointer;
-  color: #0f0;
+  padding: 12px 15px;
+  min-height: 44px;
+  max-width: 100%;
   border: 2px solid #0f0;
+  border-radius: 8px;
+  background: #055;
+  color: #0f0;
+  font: inherit;
+  cursor: pointer;
   text-align: center;
+  overflow-wrap: anywhere;
 }
+.choice:not(:disabled):hover { background: #0a0; color: #000; }
+.choice:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+.choice:disabled { opacity: .55; cursor: not-allowed; }
 
-.choice:hover {
-  background: #0a0;
-  color: #000;
+@media (max-width: 680px) {
+  #container { grid-template-columns: minmax(0, 1fr); grid-template-areas: "game" "log"; gap: 12px; margin: 12px auto; padding: 0 12px; }
+  #log { max-height: 220px; }
+  #choices .choice { width: 100%; }
 }

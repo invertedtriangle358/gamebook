@@ -1,0 +1,137 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { validateScenario, loadScenario, endingIds, legacyEndingId } from "../JS/scenario.js";
+import { createEndingStore, SAVE_KEY } from "../JS/storage.js";
+import { GAME_ID, makeResultEvent, readEnding, createNostrClient } from "../JS/relay.js";
+import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
+
+const raw = JSON.parse(await readFile(new URL("./fixtures/sample.json", import.meta.url), "utf8"));
+const scenes = validateScenario(raw);
+const secret = generateSecretKey();
+const pubkey = getPublicKey(secret);
+const memory = (initial = {}) => {
+  const data = new Map(Object.entries(initial));
+  return { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value) };
+};
+const sign = event => finalizeEvent(structuredClone(event), secret);
+
+test("existing JSON: all 9 scenes reachable, all 5 endings present", () => {
+  const seen = new Set();
+  function visit(id) {
+    if (seen.has(id)) return;
+    seen.add(id);
+    for (const choice of scenes.get(id).choices ?? []) visit(choice.next);
+  }
+  visit("start");
+  assert.equal(seen.size, scenes.size);
+  assert.equal(scenes.size, 9);
+  assert.equal(endingIds(scenes).size, 5);
+});
+
+test("rejects missing start, invalid choices, broken links and mixed ending/choice", () => {
+  for (const invalid of [
+    {}, { start: { text: "x" } },
+    { start: { text: "x", choices: [{ label: "x", next: "missing" }] } },
+    { start: { text: "x", choices: [{ label: 4, next: "start" }] } },
+    { start: { text: "x", end: "end", choices: [] } }
+  ]) assert.throws(() => validateScenario(invalid));
+});
+
+test("loops are allowed, inherited properties aren't valid scene IDs", () => {
+  assert.equal(validateScenario({ start: { text: "x", choices: [{ label: "x", next: "start" }] } }).size, 1);
+  assert.throws(() => validateScenario({ start: { text: "x", choices: [{ label: "x", next: "toString" }] } }));
+});
+
+test("loading checks HTTP status and malformed JSON", async () => {
+  await assert.rejects(loadScenario(async () => ({ ok: false, status: 404 })), /404/);
+  await assert.rejects(loadScenario(async () => ({ ok: true, json: async () => { throw new SyntaxError("bad"); } })));
+});
+
+test("old display-name saves migrate to stable IDs and reject unknown records", () => {
+  const storage = memory({ endings: JSON.stringify([raw.swim.end, "unknown"]) });
+  const store = createEndingStore(scenes, storage);
+  assert.equal(store.has("swim"), true);
+  assert.deepEqual(JSON.parse(storage.getItem(SAVE_KEY)), ["swim"]);
+  assert.equal(store.unlock("unknown"), false);
+  assert.equal(store.unlock("swim"), false);
+  assert.equal(store.unlock("bridge"), true);
+  const edited = validateScenario({ ...raw, bridge: { ...raw.bridge, end: "new label" } });
+  assert.equal(createEndingStore(edited, storage).has("bridge"), true);
+});
+
+test("ambiguous legacy names are not migrated", () => {
+  const edited = validateScenario({ ...raw, bridge: { ...raw.bridge, end: raw.swim.end } });
+  assert.equal(legacyEndingId(edited, raw.swim.end), undefined);
+});
+
+test("corrupt or inaccessible storage does not stop gameplay", () => {
+  const warnings = [];
+  const bad = createEndingStore(scenes, memory({ [SAVE_KEY]: "bad JSON" }), message => warnings.push(message));
+  assert.equal(bad.unlock("swim"), true);
+  const unavailable = createEndingStore(scenes, undefined, message => warnings.push(message));
+  assert.equal(unavailable.unlock("bridge"), true);
+  assert.equal(unavailable.has("bridge"), true);
+  assert.ok(warnings.length >= 2);
+});
+
+test("game events use stable IDs, filter foreign games, accounts, unknown and malformed IDs", () => {
+  const good = sign(makeResultEvent(scenes.get("swim")));
+  assert.equal(readEnding(good, pubkey, scenes), "swim");
+  assert.equal(readEnding(good, "different", scenes), undefined);
+  for (const tags of [
+    [["t","novelgame"],["game","other"],["ending","swim"]],
+    [["t","novelgame"],["game",GAME_ID],["ending","unknown"]],
+    [["t","novelgame"],["game",GAME_ID],["ending",5]],
+    [["t","novelgame"],["game",GAME_ID],["ending","swim"],["ending","bridge"]]
+  ]) assert.equal(readEnding({ ...good, tags }, pubkey, scenes), undefined);
+  assert.equal(readEnding({ ...good, tags: [["t","novelgame"],["ending",raw.swim.end]] }, pubkey, scenes), "swim");
+});
+
+test("relay failures are isolated; subscriptions and sockets close", async () => {
+  const closed = [], subscribed = [];
+  class FakeRelay {
+    constructor(url) { this.url = url; }
+    async connect(options) { assert.ok(options.timeout > 0); if (this.url === "bad") throw Error("offline"); }
+    close() { closed.push(this.url); }
+    subscribe(filters, options) {
+      assert.deepEqual(filters[0].authors, [pubkey]);
+      assert.equal(filters[0].limit, 50);
+      queueMicrotask(() => {
+        options.onevent(sign(makeResultEvent(scenes.get("swim"))));
+        options.onevent(sign(makeResultEvent(scenes.get("swim"))));
+        options.oneose();
+      });
+      return { close() { subscribed.push("closed"); options.onclose(); } };
+    }
+  }
+  const client = createNostrClient({ urls: ["ok", "bad"], loadLibrary: async () => ({ Relay: FakeRelay }) });
+  const result = await client.connect({ getPublicKey: async () => pubkey, signEvent: sign }, scenes);
+  assert.equal(result.success, 1);
+  assert.deepEqual([...result.endings], ["swim"]);
+  assert.deepEqual(closed.sort(), ["bad", "ok"]);
+  assert.equal(subscribed.length, 1);
+});
+
+test("publishing verifies signed fields and signature before connecting", async () => {
+  let connections = 0;
+  class FakeRelay {
+    async connect() { connections++; }
+    close() {}
+    async publish(event) { assert.equal(event.pubkey, pubkey); }
+  }
+  const library = await import("../JS/vendor/nostr.js");
+  const client = createNostrClient({ urls: ["ok"], loadLibrary: async () => ({ ...library, Relay: FakeRelay }) });
+  const scene = scenes.get("swim");
+  await assert.rejects(client.publish({ signEvent: async event => sign({ ...event, content: "changed" }) }, pubkey, scene), /一致しません/);
+  await assert.rejects(client.publish({ signEvent: async event => ({ ...sign(event), sig: "0".repeat(128) }) }, pubkey, scene), /一致しません/);
+  assert.equal(connections, 0);
+  const result = await client.publish({ signEvent: async event => sign(event) }, pubkey, scene);
+  assert.equal(result.success, 1);
+  assert.equal(connections, 1);
+});
+
+test("the editable production scenario also validates", async () => {
+  const current = JSON.parse(await readFile(new URL("../scenario.json", import.meta.url), "utf8"));
+  assert.doesNotThrow(() => validateScenario(current));
+});

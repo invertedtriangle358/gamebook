@@ -1,104 +1,153 @@
-// JS/relay.js
-import { log } from "./logger.js";
-const { relayInit } = window.NostrTools;
+import { legacyEndingId } from "./scenario.js";
 
-let relays = []; // 接続済みリレーオブジェクト格納
-const relayUrls = [
+export const GAME_ID = "invertedtriangle358/gamebook/vol0";
+export const RELAY_URLS = Object.freeze([
   "wss://relay.damus.io",
   "wss://yabu.me",
   "wss://r.kojira.io",
   "wss://relay.barine.co"
-];
+]);
+const CONNECT_TIMEOUT = 5000;
+const READ_TIMEOUT = 5000;
+const PUBLISH_TIMEOUT = 5000;
+const SIGNER_TIMEOUT = 90000;
+const MAX_EVENTS = 50;
+const isPubkey = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 
-// --- リレー接続 ---
-export async function connectRelays(logEl) {
-  const total = relayUrls.length;
-  let successCount = 0;
+function deadline(promise, ms) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("Timeout")), ms); })
+  ]).finally(() => clearTimeout(timer));
+}
 
-  for (const url of relayUrls) {
+export function makeResultEvent(scene, now = Date.now()) {
+  if (!scene?.end) throw new Error("終了シーンではありません。");
+  return {
+    kind: 1,
+    created_at: Math.floor(now / 1000),
+    tags: [["t", "novelgame"], ["game", GAME_ID], ["ending", scene.id]],
+    content: `ゲーム終了: ${scene.end}`
+  };
+}
+
+// Relay subscriptions also verify signatures and match filters in nostr-tools.
+// Apply game-level checks independently; a valid signature isn't a valid ending.
+export function readEnding(event, pubkey, scenes) {
+  if (event?.kind !== 1 || event.pubkey !== pubkey || !Array.isArray(event.tags) ||
+      typeof event.content !== "string") return undefined;
+  const tags = event.tags;
+  if (!tags.every(tag => Array.isArray(tag) && tag.every(value => typeof value === "string"))) return undefined;
+  if (!tags.some(tag => tag[0] === "t" && tag[1] === "novelgame")) return undefined;
+  const endings = tags.filter(tag => tag[0] === "ending");
+  const games = tags.filter(tag => tag[0] === "game");
+  if (endings.length !== 1 || typeof endings[0][1] !== "string") return undefined;
+  if (games.length === 1 && games[0][1] === GAME_ID) {
+    const scene = scenes.get(endings[0][1]);
+    return scene?.end ? scene.id : undefined;
+  }
+  // Compatibility with already-published v0 records. Do not accept foreign game IDs.
+  if (games.length !== 0) return undefined;
+  const legacy = endings[0][1];
+  return event.content === `ゲーム終了: ${legacy}` ? legacyEndingId(scenes, legacy) : undefined;
+}
+
+function signedFields(event) {
+  if (!event || !Array.isArray(event.tags)) throw new Error("署名結果が不正です。");
+  return {
+    kind: event.kind, created_at: event.created_at, content: event.content,
+    tags: event.tags.map(tag => Array.isArray(tag) ? [...tag] : tag),
+    pubkey: event.pubkey, id: event.id, sig: event.sig
+  };
+}
+
+export function createNostrClient({ loadLibrary = () => import("./vendor/nostr.js"), urls = RELAY_URLS } = {}) {
+  async function withRelay(url, Relay, task) {
+    const relay = new Relay(url, { enableReconnect: false, enablePing: false });
     try {
-      const r = relayInit(url);
-      await r.connect();
-      relays.push(r);
-      successCount++;
-    } catch (e) {
-      // 失敗はカウントだけでログ出力不要
+      await relay.connect({ timeout: CONNECT_TIMEOUT });
+      return await task(relay);
+    } finally {
+      relay.close();
     }
   }
 
-  const failCount = total - successCount;
-  log(`📡 接続結果: 成功 ${successCount}/${total}, 失敗 ${failCount}/${total}`, logEl);
-}
-
-
-
-// --- クリア結果送信 ---
-export async function sendResultSimple(endingId, logEl) {
-  if (!window.nostr) {
-    log("Nostr拡張がありません。署名送信はスキップします。", logEl);
-    return;
-  }
-
-  try {
-    const event = {
-      kind: 1,
-      created_at: Math.floor(Date.now() / 1000),
-      tags: [["t", "novelgame"], ["ending", endingId]],
-      content: `ゲーム終了: ${endingId}`
-    };
-
-    const signed = await window.nostr.signEvent(event);
-
-    for (const r of relays) {
-      r.publish(signed)
-        .then(() => log(`✅ 送信成功: ${r.url}`, logEl))
-        .catch(reason => log(`❌ 送信失敗: ${r.url} (${reason})`, logEl));
-    }
-  } catch (e) {
-    const errMsg = (e && e.message) ? e.message : String(e);
-    log("署名送信失敗: " + errMsg, logEl);
-  }
-}
-
-// --- プレイログ読込（重複排除） ---
-export async function loadMyLogs(logEl) {
-  if (!window.nostr) {
-    log("Nostr拡張がありません。ログ購読はスキップします。", logEl);
-    return;
-  }
-
-  const myPubkey = await window.nostr.getPublicKey();
-  const seenEndings = new Set();
-
-  relays.forEach(r => {
-    const sub = r.sub([
-      {
-        kinds: [1],
-        authors: [myPubkey],
-        "#t": ["novelgame"],
-        limit: 50
-      }
-    ]);
-
-    sub.on("event", ev => {
+  async function getHistory(relay, pubkey, scenes) {
+    return new Promise((resolve, reject) => {
+      const found = new Set();
+      let count = 0;
+      let sub;
+      let done = false;
+      const finish = error => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        sub?.close();
+        if (error) reject(error); else resolve(found);
+      };
+      const timer = setTimeout(() => finish(new Error("History timeout")), READ_TIMEOUT);
       try {
-        const endingTag = ev.tags.find(tag => tag[0] === "ending");
-        if (!endingTag) return;
-        const endingId = endingTag[1];
-
-        if (!seenEndings.has(endingId)) {
-          seenEndings.add(endingId);
-          log(`📜 クリア済み: ${endingId}`, logEl);
-        }
-      } catch (e) {
-        const errMsg = (e && e.message) ? e.message : String(e);
-        log("ログ解析失敗: " + errMsg, logEl);
+        sub = relay.subscribe([{ kinds: [1], authors: [pubkey], "#t": ["novelgame"], limit: MAX_EVENTS }], {
+          eoseTimeout: READ_TIMEOUT + 1000,
+          onevent(event) {
+            if (done) return;
+            const id = readEnding(event, pubkey, scenes);
+            if (id) found.add(id);
+            if (++count >= MAX_EVENTS) finish();
+          },
+          oneose: () => finish(),
+          onclose: () => finish(new Error("Subscription closed"))
+        });
+        if (done) sub.close();
+      } catch (error) {
+        finish(error);
       }
     });
+  }
 
-    sub.on("eose", () => {
-      log(`✅ ログ読込完了: ${r.url}`, logEl);
-      sub.unsub();
-    });
-  });
+  return {
+    async connect(signer, scenes) {
+      if (typeof signer?.getPublicKey !== "function" || typeof signer?.signEvent !== "function") {
+        throw new Error("Nostr署名拡張が見つかりません。");
+      }
+      const pubkey = await deadline(signer.getPublicKey(), SIGNER_TIMEOUT);
+      if (!isPubkey(pubkey)) throw new Error("公開鍵が不正です。");
+      const { Relay } = await loadLibrary();
+      const results = await Promise.allSettled(urls.map(url =>
+        withRelay(url, Relay, relay => getHistory(relay, pubkey, scenes))
+      ));
+      const endings = new Set();
+      let success = 0;
+      for (const result of results) {
+        if (result.status === "fulfilled") {
+          success++;
+          for (const id of result.value) endings.add(id);
+        }
+      }
+      return { pubkey, endings, success, total: urls.length };
+    },
+
+    async publish(signer, pubkey, scene) {
+      if (!isPubkey(pubkey) || typeof signer?.signEvent !== "function") {
+        throw new Error("Nostrに接続してください。");
+      }
+      const { Relay, verifyEvent } = await loadLibrary();
+      const template = makeResultEvent(scene);
+      const request = { ...template, tags: template.tags.map(tag => [...tag]) };
+      const signed = signedFields(await deadline(signer.signEvent(request), SIGNER_TIMEOUT));
+      if (signed.pubkey !== pubkey || signed.kind !== template.kind ||
+          signed.created_at !== template.created_at || signed.content !== template.content ||
+          JSON.stringify(signed.tags) !== JSON.stringify(template.tags) || !verifyEvent(signed)) {
+        throw new Error("署名結果またはアカウントが一致しません。再接続してください。");
+      }
+      const results = await Promise.allSettled(urls.map(url =>
+        withRelay(url, Relay, relay => {
+          relay.publishTimeout = PUBLISH_TIMEOUT;
+          return deadline(relay.publish(signed), PUBLISH_TIMEOUT + 1000);
+        })
+      ));
+      return { success: results.filter(result => result.status === "fulfilled").length, total: urls.length };
+    }
+  };
 }
