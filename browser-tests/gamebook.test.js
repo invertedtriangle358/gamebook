@@ -1,0 +1,131 @@
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { readFile } from "node:fs/promises";
+import { resolve, sep } from "node:path";
+import { chromium } from "playwright";
+import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
+import { GAME_ID } from "../JS/relay.js";
+
+const root = resolve(import.meta.dirname, "..");
+const fixture = await readFile(resolve(root, "test/fixtures/sample.json"), "utf8");
+const secret = generateSecretKey();
+const pubkey = getPublicKey(secret);
+let server, browser, base;
+
+before(async () => {
+  server = createServer(async (req, res) => {
+    const pathname = new URL(req.url, "http://localhost").pathname;
+    const path = resolve(root, "." + (pathname === "/" ? "/index.html" : pathname));
+    if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
+    try {
+      const body = pathname === "/scenario.json" ? fixture : await readFile(path);
+      const type = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json" };
+      res.writeHead(200, { "Content-Type": type[path.slice(path.lastIndexOf("."))] ?? "text/plain" }).end(body);
+    } catch { res.writeHead(404).end(); }
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  base = `http://127.0.0.1:${server.address().port}/`;
+  browser = await chromium.launch({ executablePath: process.env.BROWSER_PATH || undefined, headless: true, args: ["--no-sandbox"] });
+});
+
+after(async () => {
+  await browser?.close();
+  await new Promise(resolve => server?.close(resolve));
+});
+
+const click = (page, name) => page.getByRole("button", { name, exact: true }).click();
+
+test("offline play, save on arrival, reload, mobile layout, safe log rendering", async () => {
+  const page = await browser.newPage({ viewport: { width: 360, height: 740 } });
+  try {
+    const errors = [], sockets = [], requests = [];
+    page.on("pageerror", error => errors.push(error.message));
+    page.on("websocket", socket => sockets.push(socket.url()));
+    page.on("request", request => requests.push(request.url()));
+    await page.goto(base);
+    await click(page, "ゲームスタート");
+    await click(page, "左の道");
+    await click(page, "橋を探す");
+    assert.match(await page.locator("#text").textContent(), /橋/);
+    assert.equal(await page.getByRole("button", { name: "結果を公開投稿する" }).isDisabled(), true);
+    await page.reload();
+    await click(page, "エンディング一覧");
+    assert.match(await page.locator("#choices").textContent(), /✅.*橋渡りエンド/);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await page.evaluate(async () => {
+      const { log } = await import("/JS/logger.js");
+      log('<img src="invalid" onerror="window.injected=true">', document.querySelector("#log"));
+    });
+    assert.equal(await page.locator("#log img").count(), 0);
+    assert.match(await page.locator("#log").textContent(), /<img/);
+    assert.equal(await page.evaluate(() => window.injected), undefined);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(sockets, []);
+    assert.ok(requests.every(url => url.startsWith(base)));
+  } finally { await page.close(); }
+});
+
+test("invalid JSON displays retry and can recover", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.route("**/scenario.json", route => route.fulfill({ contentType: "application/json", body: "{}" }));
+    await page.goto(base);
+    await page.getByRole("button", { name: "再試行" }).waitFor();
+    await page.unroute("**/scenario.json");
+    await click(page, "再試行");
+    await page.getByRole("button", { name: "ゲームスタート" }).waitFor();
+  } finally { await page.close(); }
+});
+
+test("explicit Nostr connect, signed history, public-confirmation and publish through mock relays", async () => {
+  const page = await browser.newPage();
+  const requested = [], published = [], errors = [];
+  try {
+    page.on("pageerror", error => errors.push(error.message));
+    await page.exposeFunction("testPublicKey", () => pubkey);
+    await page.exposeFunction("testSign", event => finalizeEvent(event, secret));
+    await page.addInitScript(() => {
+      window.nostr = { getPublicKey: () => window.testPublicKey(), signEvent: event => window.testSign(event) };
+    });
+    const history = finalizeEvent({
+      kind: 1, created_at: 1700000000, tags: [["t","novelgame"], ["game",GAME_ID], ["ending","bridge"]],
+      content: "ゲーム終了: bridge"
+    }, secret);
+    await page.routeWebSocket(/wss:\/\//, ws => {
+      ws.onMessage(message => {
+        const event = JSON.parse(message);
+        if (event[0] === "REQ") {
+          requested.push(event);
+          ws.send(JSON.stringify(["EVENT", event[1], history]));
+          ws.send(JSON.stringify(["EOSE", event[1]]));
+        } else if (event[0] === "EVENT") {
+          published.push(event[1]);
+          ws.send(JSON.stringify(["OK", event[1].id, true, ""]));
+        }
+      });
+    });
+    await page.goto(base);
+    await page.getByRole("button", { name: "ゲームスタート" }).waitFor();
+    assert.equal(requested.length, 0);
+    await click(page, "Nostrに接続");
+    await page.getByRole("button", { name: "Nostrから切断" }).waitFor();
+    assert.equal(requested.length, 4);
+    await click(page, "エンディング一覧");
+    assert.match(await page.locator("#choices").textContent(), /✅.*橋渡りエンド/);
+    await click(page, "タイトルに戻る");
+    await click(page, "ゲームスタート");
+    await click(page, "左の道");
+    await click(page, "泳いで渡る");
+    page.once("dialog", dialog => dialog.dismiss());
+    await click(page, "結果を公開投稿する");
+    assert.equal(published.length, 0);
+    page.once("dialog", dialog => dialog.accept());
+    await click(page, "結果を公開投稿する");
+    await page.getByRole("button", { name: "送信済み" }).waitFor();
+    assert.equal(published.length, 4);
+    assert.equal(new Set(published.map(event => event.id)).size, 1);
+    assert.ok(published.every(event => event.pubkey === pubkey && event.tags.some(tag => tag[0] === "ending" && tag[1] === "swim")));
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});

@@ -1,0 +1,22 @@
+{
+  "name": "nostr-gamebook",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test test/*.test.js",
+    "audit": "npm audit --audit-level=high",
+    "test:browser": "node --test browser-tests/*.test.js"
+  },
+  "dependencies": {
+    "nostr-tools": "2.27.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "playwright": "1.66.1"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

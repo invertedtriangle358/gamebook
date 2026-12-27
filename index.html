@@ -2,26 +2,29 @@
 <html lang="ja">
 <head>
   <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' wss://relay.damus.io wss://yabu.me wss://r.kojira.io wss://relay.barine.co; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Nostrゲームブック</title>
-  <meta name="viewport" content="width=device-width,initial-scale=1.0" />
-  <link rel="stylesheet" href="novelgame.css" />
-  <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="novelgame.css">
 </head>
 <body>
-  <div id="container">
-<div id="log"></div>
-<div id="game">
-  <h1>Nostr GAME BOOK Vol.0 sample</h1>
-    <p class="copylight">inverted.triangle358 © 2025</p>
-  <!-- main.js が自動でタイトル画面とスタートボタンを出す -->
-  <div id="text"></div>
-  <div id="choices"></div>
-</div>
-  <footer>
-  </footer>
-  <!-- Nostr署名用ライブラリ -->
-  <script src="https://unpkg.com/nostr-tools@1.17.0/lib/nostr.bundle.js"></script>
-  <!-- ゲーム本体JS -->
+  <main id="container">
+    <section id="game" aria-labelledby="game-title">
+      <h1 id="game-title">Nostr GAME BOOK Vol.0 sample</h1>
+      <p class="copyright">inverted.triangle358 © 2025</p>
+      <div class="nostr-controls">
+        <button id="nostr-connect" type="button" class="choice" disabled>Nostrに接続</button>
+        <p id="nostr-status" role="status">未接続</p>
+      </div>
+      <div id="text" aria-live="polite">読み込み中…</div>
+      <div id="choices"></div>
+      <noscript>ゲームを遊ぶにはJavaScriptを有効にしてください。</noscript>
+    </section>
+    <aside id="log-panel" aria-label="ログ">
+      <h2>ログ</h2>
+      <div id="log" role="log" aria-live="polite"></div>
+    </aside>
+  </main>
   <script type="module" src="./JS/main.js"></script>
 </body>
 </html>
