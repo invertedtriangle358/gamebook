@@ -17,7 +17,6 @@
         <p id="nostr-status" role="status">未ログイン</p>
         <p class="nostr-note">秘密鍵の直接入力より、拡張機能・外部署名を推奨します。</p>
         <button id="nostr-refresh" type="button" class="choice" hidden>履歴を再取得</button>
-        <ul id="relay-status" aria-label="リレー通信結果" hidden></ul>
       </div>
       <div id="text" aria-live="polite">読み込み中…</div>
       <div id="choices"></div>
@@ -27,6 +26,21 @@
       <h2>ログ</h2>
       <div id="log" role="log" aria-live="polite"></div>
     </aside>
+    <section id="relay-panel" aria-labelledby="relay-title">
+      <h2 id="relay-title">リレー</h2>
+      <p id="relay-summary" role="status">未ログイン</p>
+      <ul id="relay-status" aria-label="リレー通信状態"></ul>
+    </section>
+    <section id="post-panel" aria-labelledby="post-title">
+      <h2 id="post-title">Nostr投稿</h2>
+      <label for="post-text">公開投稿の本文</label>
+      <textarea id="post-text" rows="4" maxlength="4096" placeholder="公開投稿を書く…" disabled></textarea>
+      <div class="post-actions">
+        <button id="post-send" type="button" class="choice" disabled>投稿する</button>
+        <span id="post-count">0 / 4096</span>
+      </div>
+      <p id="post-status" role="status">署名可能なNostrアカウントでログインすると投稿できます。</p>
+    </section>
   </main>
   <script type="module" src="./JS/main.js"></script>
 </body>

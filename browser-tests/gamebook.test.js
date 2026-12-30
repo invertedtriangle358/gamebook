@@ -169,6 +169,7 @@ test("Keytten nsec login without persistence, signing and public-key-only login"
       await click(page, "ゲームスタート");
       await click(page, "左の道");
       await click(page, "泳いで渡る");
+      assert.equal(await page.locator("#post-text").isDisabled(), readOnly);
       const button = page.getByRole("button", { name: "結果を公開投稿する" });
       assert.equal(await button.isDisabled(), readOnly);
       if (!readOnly) {
@@ -203,4 +204,76 @@ test("multi-tab achievements survive independent saves and update the open list"
     await click(list, "エンディング一覧");
     assert.equal(await list.locator("#choices").getByText(/✅/).count(), 2);
   } finally { await context.close(); }
+});
+
+test("four-panel responsive layout and ordinary public note with safe retry", async () => {
+  const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
+  const sent = [], historyReplies = [];
+  let fail = true, signatures = 0;
+  try {
+    await page.exposeFunction("testPublicKey", () => pubkey);
+    await page.exposeFunction("testSign", event => { signatures++; return finalizeEvent(event, secret); });
+    await page.addInitScript(() => {
+      window.nostr = { getPublicKey: () => window.testPublicKey(), signEvent: event => window.testSign(event) };
+    });
+    await page.routeWebSocket(/wss:\/\//, ws => ws.onMessage(message => {
+      const event = JSON.parse(message);
+      if (event[0] === "REQ") historyReplies.push(() => ws.send(JSON.stringify(["EOSE", event[1]])));
+      if (event[0] === "EVENT") {
+        sent.push(event[1]);
+        ws.send(JSON.stringify(["OK", event[1].id, !fail, fail ? "blocked: test" : ""]));
+      }
+    }));
+    await page.goto(base);
+    const geometry = await page.evaluate(() => {
+      const rect = id => {
+        const {x,y,width,height}=document.getElementById(id).getBoundingClientRect();
+        return {x,y,width,height};
+      };
+      return {game:rect("game"),log:rect("log-panel"),relay:rect("relay-panel"),post:rect("post-panel")};
+    });
+    assert.ok(geometry.log.width < geometry.game.width / 2);
+    assert.equal(geometry.log.x, geometry.relay.x);
+    assert.equal(geometry.game.x, geometry.post.x);
+    assert.equal(geometry.relay.y, geometry.post.y);
+    assert.equal(await page.locator("#relay-status li").count(), 4);
+    assert.equal(await page.locator("#post-send").isDisabled(), true);
+    await click(page, "Nostrにログイン");
+    await click(page, "ブラウザー拡張機能");
+    await page.getByText("接続済み・通信中", { exact: true }).first().waitFor();
+    // Wait until every mock relay has the subscription before replying.
+    await page.waitForFunction(() => document.querySelectorAll('#relay-status li[data-phase="connected"]').length === 4);
+    for (const reply of historyReplies) reply();
+    await page.getByText(/履歴 4\/4 完了/).first().waitFor();
+    assert.equal(await page.getByText("切断済み・成功", { exact: true }).count(), 4);
+    const textbox = page.locator("#post-text");
+    const send = page.locator("#post-send");
+    await textbox.fill("   ");
+    assert.equal(await send.isDisabled(), true);
+    const content = "公開テスト（模擬リレー）\n2行目 <script>";
+    await textbox.fill(content);
+    page.once("dialog", dialog => dialog.dismiss());
+    await send.click();
+    assert.equal(sent.length, 0);
+    page.once("dialog", dialog => dialog.accept());
+    await send.click();
+    await page.getByText(/受理を確認できませんでした。本文は保持/).waitFor();
+    assert.equal(await textbox.inputValue(), content);
+    assert.equal(sent.length, 4);
+    fail = false;
+    page.once("dialog", dialog => dialog.accept());
+    await send.click();
+    await page.getByText(/投稿しました（投稿受理 4\/4）/).waitFor();
+    assert.equal(await textbox.inputValue(), "");
+    assert.equal(sent.length, 8);
+    assert.equal(signatures, 1);
+    assert.equal(new Set(sent.map(e => e.id)).size, 1);
+    assert.ok(sent.every(e => e.kind === 1 && e.pubkey === pubkey && e.content === content && e.tags.length === 0));
+    await page.setViewportSize({ width: 360, height: 740 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    assert.equal(await page.evaluate(() => {
+      const ids = ["game","post-panel","relay-panel","log-panel"];
+      return ids.every((id,i) => !i || document.getElementById(id).offsetTop > document.getElementById(ids[i-1]).offsetTop);
+    }),true);
+  } finally { await page.close(); }
 });

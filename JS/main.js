@@ -1,6 +1,6 @@
 import { loadScenario } from "./scenario.js";
 import { createEndingStore, ENDING_KEY_PREFIX } from "./storage.js";
-import { createNostrClient } from "./relay.js";
+import { createNostrClient, RELAY_URLS, MAX_NOTE_LENGTH } from "./relay.js";
 import { createLogin, safeAuthError } from "./auth.js";
 import { log } from "./logger.js";
 
@@ -11,6 +11,11 @@ const nostrButton = document.getElementById("nostr-connect");
 const nostrStatus = document.getElementById("nostr-status");
 const refreshButton = document.getElementById("nostr-refresh");
 const relayStatus = document.getElementById("relay-status");
+const relaySummary = document.getElementById("relay-summary");
+const postText = document.getElementById("post-text");
+const postSend = document.getElementById("post-send");
+const postCount = document.getElementById("post-count");
+const postStatus = document.getElementById("post-status");
 const writeLog = msg => log(msg, logEl);
 const nostr = createNostrClient();
 
@@ -20,9 +25,13 @@ let remoteEndings = new Set();
 let loginBusy = false;
 let refreshing = false;
 let sending = false;
+let sendingNote = false;
+let noteFeedback = "";
 let generation = 0;
 let communication = "未取得";
 let relayResults = [];
+const relayPhases = new Map();
+let relayOperation = "";
 let screen = { type: "loading" };
 
 function addButton(label, action, disabled = false) {
@@ -63,7 +72,7 @@ function render() {
     textEl.textContent = scene.text;
     if (scene.end) {
       const published = remoteEndings.has(scene.id);
-      addButton(published ? "送信済み" : sending ? "送信中…" : "結果を公開投稿する",
+      addButton(published ? "送信済み" : sending && !sendingNote ? "送信中…" : "結果を公開投稿する",
         () => publishResult(scene), !account || !canSign || loginBusy || refreshing || sending || published);
       if (!account || !canSign) {
         const note = document.createElement("p");
@@ -84,14 +93,64 @@ function updateNostrControls() {
   nostrStatus.textContent = account ? `ログイン済み（${canSign ? method : "閲覧のみ"}） / リレー: ${communication}` : "未ログイン（ゲームはそのまま遊べます）";
   refreshButton.hidden = !account;
   refreshButton.disabled = refreshing || sending || loginBusy;
-  relayStatus.hidden = !account || !relayResults.length;
+  updateRelayPanel();
+  updatePostControls();
+}
+
+function updateRelayPanel() {
+  relaySummary.textContent = account
+    ? relayOperation ? `${relayOperation}中（通信終了後は切断）` : "通信終了後は切断します。直近の結果を表示。"
+    : "未ログイン（接続していません）";
   relayStatus.replaceChildren();
-  for (const result of relayResults) {
+  for (const url of RELAY_URLS) {
+    const result = relayResults.find(entry => entry.url === url);
+    const phase = relayPhases.get(url);
     const item = document.createElement("li");
-    const label = result.status === "success" ? "成功" : result.status === "partial" ? "部分取得" : "失敗";
-    item.textContent = `${new URL(result.url).host}: ${label}${result.reason ? "（" + result.reason + "）" : ""}`;
+    item.textContent = new URL(url).host;
+    const status = document.createElement("span");
+    if (!account) status.textContent = "未接続";
+    else if (result) {
+      const label = result.status === "success" ? "成功" : result.status === "partial" ? "部分取得" : "失敗";
+      status.textContent = `切断済み・${label}${result.reason ? "（" + result.reason + "）" : ""}`;
+      item.dataset.result = result.status;
+    } else {
+      status.textContent = { connecting: "接続中…", connected: "接続済み・通信中", closed: "切断済み・結果待ち" }[phase] ?? "未接続";
+      if (phase) item.dataset.phase = phase;
+    }
+    item.append(status);
     relayStatus.append(item);
   }
+}
+
+function beginRelayOperation(label) {
+  relayOperation = label;
+  relayResults = [];
+  relayPhases.clear();
+}
+
+function finishRelayOperation() {
+  relayOperation = "";
+  relayPhases.clear();
+}
+
+function relayProgress(token) {
+  return (url, phase) => {
+    if (token !== generation) return;
+    relayPhases.set(url, phase);
+    updateRelayPanel();
+  };
+}
+
+function updatePostControls() {
+  const eligible = Boolean(account && canSign);
+  postText.disabled = !eligible || loginBusy || sending;
+  postSend.disabled = !eligible || loginBusy || sending || refreshing ||
+    !postText.value.trim() || postText.value.length > MAX_NOTE_LENGTH;
+  postSend.textContent = sendingNote ? "投稿中…" : "投稿する";
+  postCount.textContent = `${postText.value.length} / ${MAX_NOTE_LENGTH}`;
+  postStatus.textContent = !account ? "署名可能なNostrアカウントでログインすると投稿できます。"
+    : !canSign ? "閲覧専用ログインでは投稿できません。"
+    : sendingNote ? "署名・送信中…" : noteFeedback || "投稿は公開されます。送信前に確認します。";
 }
 
 function navigate(next) {
@@ -113,14 +172,14 @@ function showScene(id) {
 }
 
 async function refreshHistory() {
-  if (!account || refreshing) return;
+  if (!account || refreshing || sending) return;
   const identity = account, token = generation;
   refreshing = true;
   communication = "履歴取得中";
-  relayResults = [];
+  beginRelayOperation("履歴取得");
   render();
   try {
-    const result = await nostr.history(identity, scenes);
+    const result = await nostr.history(identity, scenes, { onProgress: relayProgress(token) });
     if (token !== generation) return;
     // Retain valid records already read, including partial responses.
     for (const ending of result.endings) remoteEndings.add(ending);
@@ -134,7 +193,7 @@ async function refreshHistory() {
       writeLog("履歴取得に失敗しました。再取得できます。");
     }
   } finally {
-    if (token === generation) { refreshing = false; render(); }
+    if (token === generation) { refreshing = false; finishRelayOperation(); render(); }
   }
 }
 
@@ -143,6 +202,11 @@ function sessionChanged(session) {
   const changed = account !== identity || method !== session.method || canSign !== session.canSign;
   if (!changed) return;
   generation++;
+  // Drafts belong to this login session, not to the next account.
+  postText.value = "";
+  noteFeedback = "";
+  nostr.clearNoteRetry();
+  finishRelayOperation();
   account = identity;
   method = session.method;
   canSign = !!identity && session.canSign;
@@ -179,11 +243,13 @@ async function publishResult(scene) {
   if (!window.confirm(`「${scene.end}」をNostrの公開投稿として送信しますか？`)) return;
   const identity = account, token = generation;
   sending = true;
+  beginRelayOperation("結果投稿");
   render();
   try {
     const result = await nostr.publish(login, identity, scene, {
       isCurrent: () => token === generation && account === identity && canSign,
-      signerTimeout: method === "nip46" ? 300000 : 90000
+      signerTimeout: method === "nip46" ? 300000 : 90000,
+      onProgress: relayProgress(token)
     });
     if (token !== generation) return;
     if (result.success > 0) remoteEndings.add(scene.id);
@@ -195,7 +261,50 @@ async function publishResult(scene) {
     if (token === generation) writeLog("署名・送信失敗: " + safeAuthError(error));
   } finally {
     sending = false;
+    if (token === generation) finishRelayOperation();
     render();
+    if (token !== generation && account) void refreshHistory();
+  }
+}
+
+async function publishNote() {
+  if (!account || !canSign || sending || refreshing || loginBusy) return;
+  const content = postText.value;
+  if (!content.trim() || content.length > MAX_NOTE_LENGTH) return;
+  if (!window.confirm("この本文をNostrの公開投稿として送信しますか？")) return;
+  const identity = account, token = generation;
+  sending = true;
+  sendingNote = true;
+  noteFeedback = "";
+  beginRelayOperation("通常投稿");
+  render();
+  try {
+    const result = await nostr.publishNote(login, identity, content, {
+      isCurrent: () => token === generation && account === identity && canSign,
+      signerTimeout: method === "nip46" ? 300000 : 90000,
+      onProgress: relayProgress(token)
+    });
+    if (token !== generation) return;
+    relayResults = result.results;
+    communication = `投稿受理 ${result.success}/${result.total}`;
+    if (result.success) {
+      postText.value = "";
+      noteFeedback = `投稿しました（${communication}）。`;
+    } else {
+      noteFeedback = "受理を確認できませんでした。本文は保持しました。同じ本文で再試行できます。";
+    }
+    writeLog("通常投稿: " + communication);
+  } catch (error) {
+    if (token === generation) {
+      noteFeedback = "署名・投稿に失敗しました。本文は保持しました。";
+      writeLog("通常投稿失敗: " + safeAuthError(error));
+    }
+  } finally {
+    sending = false;
+    sendingNote = false;
+    if (token === generation) finishRelayOperation();
+    render();
+    if (token !== generation && account) void refreshHistory();
   }
 }
 
@@ -220,4 +329,6 @@ window.addEventListener("storage", event => {
 });
 nostrButton.addEventListener("click", openLogin);
 refreshButton.addEventListener("click", refreshHistory);
+postText.addEventListener("input", () => { noteFeedback = ""; updatePostControls(); });
+postSend.addEventListener("click", publishNote);
 initialize();
