@@ -97,8 +97,7 @@ test("explicit Nostr connect, signed history, public-confirmation and publish th
       ws.onMessage(message => {
         const event = JSON.parse(message);
         if (event[0] === "REQ") {
-          requested.push(event);
-          ws.send(JSON.stringify(["EVENT", event[1], history]));
+          if (event[2].kinds.includes(1)) { requested.push(event); ws.send(JSON.stringify(["EVENT", event[1], history])); }
           ws.send(JSON.stringify(["EOSE", event[1]]));
         } else if (event[0] === "EVENT") {
           published.push(event[1]);
@@ -120,10 +119,7 @@ test("explicit Nostr connect, signed history, public-confirmation and publish th
     await click(page, "ゲームスタート");
     await click(page, "左の道");
     await click(page, "泳いで渡る");
-    page.once("dialog", dialog => dialog.dismiss());
-    await click(page, "結果を公開投稿する");
-    assert.equal(published.length, 0);
-    page.once("dialog", dialog => dialog.accept());
+    page.on("dialog", dialog => { throw new Error("Unexpected app confirmation: " + dialog.type()); });
     await click(page, "結果を公開投稿する");
     await page.getByRole("button", { name: "送信済み" }).waitFor();
     assert.equal(published.length, 4);
@@ -173,7 +169,6 @@ test("Keytten nsec login without persistence, signing and public-key-only login"
       const button = page.getByRole("button", { name: "結果を公開投稿する" });
       assert.equal(await button.isDisabled(), readOnly);
       if (!readOnly) {
-        page.once("dialog", d => d.accept());
         await button.click();
         await page.getByRole("button", { name: "送信済み" }).waitFor();
         assert.equal(published.length, 4);
@@ -218,7 +213,10 @@ test("four-panel responsive layout and ordinary public note with safe retry", as
     });
     await page.routeWebSocket(/wss:\/\//, ws => ws.onMessage(message => {
       const event = JSON.parse(message);
-      if (event[0] === "REQ") historyReplies.push(() => ws.send(JSON.stringify(["EOSE", event[1]])));
+      if (event[0] === "REQ") {
+        if (event[2].kinds.includes(10002)) ws.send(JSON.stringify(["EOSE", event[1]]));
+        else historyReplies.push(() => ws.send(JSON.stringify(["EOSE", event[1]])));
+      }
       if (event[0] === "EVENT") {
         sent.push(event[1]);
         ws.send(JSON.stringify(["OK", event[1].id, !fail, fail ? "blocked: test" : ""]));
@@ -252,6 +250,7 @@ test("four-panel responsive layout and ordinary public note with safe retry", as
     assert.equal(await page.locator("#post-send").isDisabled(), true);
     await click(page, "Nostrにログイン");
     await click(page, "ブラウザー拡張機能");
+    await page.getByText(/履歴取得中（通信終了後は切断）/).waitFor();
     await page.getByText("接続済み・通信中", { exact: true }).first().waitFor();
     // Wait until every mock relay has the subscription before replying.
     await page.waitForFunction(() => document.querySelectorAll('#relay-status li[data-phase="connected"]').length === 4);
@@ -264,21 +263,19 @@ test("four-panel responsive layout and ordinary public note with safe retry", as
     assert.equal(await send.isDisabled(), true);
     const content = "公開テスト（模擬リレー）\n2行目 <script>";
     await textbox.fill(content);
-    page.once("dialog", dialog => dialog.dismiss());
-    await send.click();
-    assert.equal(sent.length, 0);
-    page.once("dialog", dialog => dialog.accept());
+    let dialogs = 0;
+    page.on("dialog", dialog => { dialogs++; void dialog.dismiss(); });
     await send.click();
     await page.getByText(/受理を確認できませんでした。本文は保持/).waitFor();
     assert.equal(await textbox.inputValue(), content);
     assert.equal(sent.length, 4);
     fail = false;
-    page.once("dialog", dialog => dialog.accept());
     await send.click();
     await page.getByText(/投稿しました（投稿受理 4\/4）/).waitFor();
     assert.equal(await textbox.inputValue(), "");
     assert.equal(sent.length, 8);
     assert.equal(signatures, 1);
+    assert.equal(dialogs, 0);
     assert.equal(new Set(sent.map(e => e.id)).size, 1);
     assert.ok(sent.every(e => e.kind === 1 && e.pubkey === pubkey && e.content === content && e.tags.length === 0));
     await page.setViewportSize({ width: 360, height: 740 });
@@ -293,11 +290,11 @@ test("four-panel responsive layout and ordinary public note with safe retry", as
     });
     assert.ok(mobile.gameBottom <= mobile.postTop);
     assert.ok(mobile.postBottom <= mobile.logTop);
-    assert.equal(mobile.logTop, mobile.relayTop);
+    assert.ok(mobile.relayTop > mobile.logTop);
     assert.ok(mobile.relayBottom <= mobile.viewport + 4);
     assert.equal(await page.evaluate(() => {
       const panel = document.getElementById("post-panel");
-      const input = document.getElementById("post-text");
+      const input = document.getElementById("post-editor");
       const panelStyle = getComputedStyle(panel);
       const innerWidth = panel.clientWidth - parseFloat(panelStyle.paddingLeft) - parseFloat(panelStyle.paddingRight);
       const edged = id => {
@@ -305,7 +302,8 @@ test("four-panel responsive layout and ordinary public note with safe retry", as
         return style.borderLeftColor === "rgb(0, 255, 0)" && parseFloat(style.borderLeftWidth) >= 2;
       };
       return Math.abs(input.getBoundingClientRect().width - innerWidth) <= 1 &&
-        ["relay-panel", "post-panel", "post-text"].every(edged);
+        ["relay-panel", "post-panel", "post-editor"].every(edged) &&
+        input.contains(document.getElementById("post-count"));
     }), true);
     assert.equal(await page.locator("#game").getByText(/relay\.damus\.io/).count(), 0);
     await page.locator("#log-panel summary").click();
@@ -318,5 +316,53 @@ test("four-panel responsive layout and ordinary public note with safe retry", as
     assert.equal(await page.locator("#relay-status").isVisible(), false);
     await page.setViewportSize({ width: 1200, height: 800 });
     await page.waitForFunction(() => document.getElementById("log-panel").open && document.getElementById("relay-panel").open);
+  } finally { await page.close(); }
+});
+
+test("login discovers NIP-65 relays, queries selected list, publishes only to write relays", async () => {
+  const page = await browser.newPage();
+  const queries = [], posts = [];
+  const list = finalizeEvent({
+    kind: 10002, created_at: 1700000100, content: "",
+    tags: [["r","wss://reader.example","read"],["r","wss://writer.example","write"],["r","wss://both.example"]]
+  },secret);
+  try {
+    await page.exposeFunction("testPublicKey", () => pubkey);
+    await page.exposeFunction("testSign", event => finalizeEvent(event, secret));
+    await page.addInitScript(() => {
+      window.nostr = { getPublicKey: () => window.testPublicKey(), signEvent: event => window.testSign(event) };
+    });
+    await page.routeWebSocket(/wss:\/\//, ws => {
+      const host = new URL(ws.url()).hostname;
+      ws.onMessage(message => {
+        const event = JSON.parse(message);
+        if (event[0] === "REQ") {
+          const kind = event[2].kinds[0];
+          queries.push([host,kind]);
+          if (kind === 10002 && host === "purplepag.es") ws.send(JSON.stringify(["EVENT",event[1],list]));
+          ws.send(JSON.stringify(["EOSE",event[1]]));
+        }
+        if (event[0] === "EVENT") {
+          posts.push({host,event:event[1]});
+          ws.send(JSON.stringify(["OK",event[1].id,true,""]));
+        }
+      });
+    });
+    await page.goto(base);
+    await click(page,"Nostrにログイン");
+    await click(page,"ブラウザー拡張機能");
+    await page.getByText(/履歴 3\/3 完了/).first().waitFor();
+    assert.deepEqual(queries.filter(([,kind])=>kind===1).map(([host])=>host).sort(),
+      ["both.example","reader.example","writer.example"]);
+    assert.equal(await page.locator("#relay-status li").count(),3);
+    assert.match(await page.locator("#relay-status").textContent(),/reader\.example.*読み取り/);
+    assert.match(await page.locator("#relay-status").textContent(),/writer\.example.*書き込み/);
+    assert.equal(await page.locator("#post-text").getAttribute("placeholder"),"本文を入力...");
+    assert.equal(await page.locator("#post-notice").textContent(),"投稿はリレーに送信され、外部に公開されます。");
+    await page.locator("#post-text").fill("hello");
+    assert.equal(await page.locator("#post-count").textContent(),"5 / 4096");
+    await page.locator("#post-send").click();
+    await page.getByText(/投稿しました（投稿受理 2\/2）/).waitFor();
+    assert.deepEqual(posts.map(p=>p.host).sort(),["both.example","writer.example"]);
   } finally { await page.close(); }
 });

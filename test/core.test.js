@@ -210,3 +210,52 @@ test("plain notes have no game tags; changed content and invalid text cannot be 
   assert.equal(connections, 0);
   assert.equal(readEnding(sign(makeNoteEvent("hello")), pubkey, scenes), undefined);
 });
+
+test("NIP-65 signed list normalizes endpoints, combines modes and rejects unsafe URLs", async () => {
+  const { readRelayList, MAX_USER_RELAYS } = await import("../JS/relay.js");
+  const { verifyEvent } = await import("../JS/vendor/nostr.js");
+  const tags = [["r","wss://one.example/","read"],["r","wss://ONE.example","write"],
+    ["r","wss://two.example/path","write"],["r","wss://read.example","read"],
+    ["r","ws://insecure.example"],["r","wss://127.0.0.1"],["r","wss://localhost"],
+    ["r","wss://host.local"],["r","wss://user:secret@bad.example"],
+    ["r","wss://bad.example?q=secret"],["r","wss://bad.example","other"]];
+  const event = sign({kind:10002,created_at:100,tags,content:""});
+  assert.deepEqual(readRelayList(event,pubkey,verifyEvent).entries,[
+    {url:"wss://one.example",read:true,write:true},
+    {url:"wss://two.example/path",read:false,write:true},
+    {url:"wss://read.example",read:true,write:false}
+  ]);
+  assert.equal(readRelayList(event,"0".repeat(64),verifyEvent),undefined);
+  const invalid = {...event, sig:"0".repeat(128)};
+  assert.equal(readRelayList(invalid,pubkey,verifyEvent),undefined);
+  const large = sign({kind:10002,created_at:100,content:"",tags:Array.from({length:20},(_,i)=>["r",`wss://relay${i}.example`])});
+  assert.equal(readRelayList(large,pubkey,verifyEvent).entries.length,MAX_USER_RELAYS);
+  assert.equal(readRelayList(large,pubkey,verifyEvent).truncated,true);
+});
+
+test("relay discovery selects the latest signed list, preserves partial results and falls back only if absent", async () => {
+  const library = await import("../JS/vendor/nostr.js");
+  const old = sign({kind:10002,created_at:100,tags:[["r","wss://old.example"]],content:""});
+  const latest = sign({kind:10002,created_at:200,tags:[["r","wss://new.example","write"]],content:""});
+  let absent = false;
+  class FakeRelay {
+    constructor(url){ this.url=url; }
+    async connect(){}
+    close(){}
+    subscribe(filters, handlers) {
+      assert.deepEqual(filters[0].kinds,[10002]);
+      queueMicrotask(()=>{
+        if (!absent) handlers.onevent(this.url==="first" ? old : latest);
+        if (this.url==="second") handlers.onclose("closed");
+        else handlers.oneose();
+      });
+      return {close(){}};
+    }
+  }
+  const client=createNostrClient({urls:["first","second"],loadLibrary:async()=>({...library,Relay:FakeRelay})});
+  const list=await client.fetchRelayList(pubkey);
+  assert.equal(list.source,"nip65");
+  assert.deepEqual(list.entries,[{url:"wss://new.example",read:false,write:true}]);
+  absent=true;
+  assert.equal((await client.fetchRelayList(pubkey)).source,"default");
+});
