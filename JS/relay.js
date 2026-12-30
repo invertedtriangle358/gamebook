@@ -7,6 +7,8 @@ export const RELAY_URLS = Object.freeze([
   "wss://r.kojira.io",
   "wss://relay.barine.co"
 ]);
+export const DISCOVERY_URLS = Object.freeze([...RELAY_URLS, "wss://purplepag.es"]);
+export const MAX_USER_RELAYS = 16;
 const CONNECT_TIMEOUT = 5000;
 const READ_TIMEOUT = 5000;
 const PUBLISH_TIMEOUT = 5000;
@@ -14,6 +16,48 @@ const SIGNER_TIMEOUT = 90000;
 const MAX_EVENTS = 50;
 export const MAX_NOTE_LENGTH = 4096;
 const isPubkey = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+
+// Untrusted URLs are never used for plaintext sockets, local names, IP
+// literals, or URLs carrying credentials, queries or fragments.
+function normalizeRelayUrl(value) {
+  if (typeof value !== "string" || value.length > 512) return;
+  try {
+    const url = new URL(value);
+    const host = url.hostname.toLowerCase();
+    if (url.protocol !== "wss:" || url.username || url.password || url.search || url.hash ||
+        !host.includes(".") || host.endsWith(".") || /^[0-9.]+$/.test(host) ||
+        host.includes(":") || /(?:^|\.)(?:localhost|local|internal|lan|home\.arpa)$/.test(host)) return;
+    return url.pathname === "/" ? url.origin : url.href;
+  } catch { return; }
+}
+
+export function readRelayList(event, pubkey, verifyEvent) {
+  if (event?.kind !== 10002 || event.pubkey !== pubkey ||
+      !Number.isSafeInteger(event.created_at) || !Array.isArray(event.tags)) return;
+  // Drop any cached verification marker before validating the actual fields.
+  try { event = signedFields(event); if (!verifyEvent(event)) return; } catch { return; }
+  const entries = new Map();
+  for (const tag of event.tags) {
+    if (!Array.isArray(tag) || tag[0] !== "r" ||
+        (tag.length > 2 && !["read", "write"].includes(tag[2]))) continue;
+    const url = normalizeRelayUrl(tag[1]);
+    if (!url) continue;
+    const entry = entries.get(url) ?? { url, read: false, write: false };
+    entry.read ||= tag[2] !== "write";
+    entry.write ||= tag[2] !== "read";
+    entries.set(url, entry);
+  }
+  return { entries: [...entries.values()].slice(0, MAX_USER_RELAYS),
+    truncated: entries.size > MAX_USER_RELAYS, createdAt: event.created_at, id: event.id };
+}
+
+function newerList(a, b) {
+  return a && (!b || a.createdAt > b.createdAt || (a.createdAt === b.createdAt && a.id < b.id));
+}
+
+export function defaultRelayList(urls = RELAY_URLS) {
+  return urls.map(url => ({ url, read: true, write: true }));
+}
 
 function deadline(promise, ms) {
   let timer;
@@ -81,7 +125,7 @@ function failureReason(error) {
   return "通信・リレー応答エラー";
 }
 
-export function createNostrClient({ loadLibrary = () => import("./vendor/nostr.js"), urls = RELAY_URLS } = {}) {
+export function createNostrClient({ loadLibrary = () => import("./vendor/nostr.js"), urls = RELAY_URLS, discoveryUrls = urls === RELAY_URLS ? DISCOVERY_URLS : urls } = {}) {
   // Keep signed events in memory after an unacknowledged publish. A retry
   // must use the exact same ID, since a relay may have stored the first event.
   const pending = new Map();
@@ -98,6 +142,42 @@ export function createNostrClient({ loadLibrary = () => import("./vendor/nostr.j
       relay.close();
       onProgress?.(url, "closed");
     }
+  }
+
+  async function fetchRelayList(pubkey, { onProgress } = {}) {
+    if (!isPubkey(pubkey)) throw new Error("公開鍵が不正です。");
+    const { Relay, verifyEvent } = await loadLibrary();
+    const results = await Promise.all(discoveryUrls.map(async url => {
+      try {
+        return await withRelay(url, Relay, relay => new Promise(resolve => {
+          let latest, sub, done = false, count = 0;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            sub?.close();
+            resolve(latest);
+          };
+          const timer = setTimeout(finish, READ_TIMEOUT);
+          try {
+            sub = relay.subscribe([{ kinds: [10002], authors: [pubkey], limit: 8 }], {
+              eoseTimeout: READ_TIMEOUT + 1000,
+              onevent(event) {
+                if (done) return;
+                const list = readRelayList(event, pubkey, verifyEvent);
+                if (newerList(list, latest)) latest = list;
+                if (++count >= 32) finish();
+              },
+              oneose: finish,
+              onclose: finish
+            });
+            if (done) sub.close();
+          } catch { finish(); }
+        }), onProgress);
+      } catch { return undefined; }
+    }));
+    const latest = results.reduce((best, candidate) => newerList(candidate, best) ? candidate : best, undefined);
+    return latest ? { source: "nip65", ...latest } : { source: "default", entries: defaultRelayList(urls) };
   }
 
   async function getHistory(relay, pubkey, scenes) {
@@ -134,10 +214,10 @@ export function createNostrClient({ loadLibrary = () => import("./vendor/nostr.j
     });
   }
 
-  async function history(pubkey, scenes, { onProgress } = {}) {
+  async function history(pubkey, scenes, { onProgress, targetUrls = urls } = {}) {
     if (!isPubkey(pubkey)) throw new Error("公開鍵が不正です。");
     const { Relay } = await loadLibrary();
-    const results = await Promise.all(urls.map(async url => {
+    const results = await Promise.all(targetUrls.map(async url => {
       try {
         return { url, ...(await withRelay(url, Relay, relay => getHistory(relay, pubkey, scenes), onProgress)) };
       } catch (error) {
@@ -146,14 +226,15 @@ export function createNostrClient({ loadLibrary = () => import("./vendor/nostr.j
     }));
     const endings = new Set(results.flatMap(result => [...result.endings]));
     return { pubkey, endings, results, success: results.filter(r => r.status === "success").length,
-      partial: results.filter(r => r.status === "partial").length, total: urls.length };
+      partial: results.filter(r => r.status === "partial").length, total: targetUrls.length };
   }
 
   async function publishTemplate(signer, pubkey, template, key, isNote,
-      { isCurrent = () => true, signerTimeout = SIGNER_TIMEOUT, onProgress } = {}) {
+      { isCurrent = () => true, signerTimeout = SIGNER_TIMEOUT, onProgress, targetUrls = urls } = {}) {
     if (!isPubkey(pubkey) || typeof signer?.signEvent !== "function") {
       throw new Error("Nostrに接続してください。");
     }
+    if (!targetUrls.length) throw new Error("投稿先リレーがありません。");
     const { Relay, verifyEvent } = await loadLibrary();
     let signed = isNote ? (pendingNote?.key === key ? pendingNote.event : undefined) : pending.get(key);
     if (signed) {
@@ -174,7 +255,7 @@ export function createNostrClient({ loadLibrary = () => import("./vendor/nostr.j
       else pending.set(key, signed);
     }
     if (!isCurrent()) throw new Error("アカウントが変更されました。");
-    const results = await Promise.all(urls.map(async url => {
+    const results = await Promise.all(targetUrls.map(async url => {
       try {
         await withRelay(url, Relay, relay => {
           if (!isCurrent()) throw new Error("account changed");
@@ -191,10 +272,11 @@ export function createNostrClient({ loadLibrary = () => import("./vendor/nostr.j
       if (isNote) { if (pendingNote?.key === key) pendingNote = undefined; }
       else pending.delete(key);
     }
-    return { success, total: urls.length, results, eventId: signed.id };
+    return { success, total: targetUrls.length, results, eventId: signed.id };
   }
 
   return {
+    fetchRelayList,
     history,
     async connect(signer, scenes) {
       if (typeof signer?.getPublicKey !== "function" || typeof signer?.signEvent !== "function") {

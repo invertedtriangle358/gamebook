@@ -65,34 +65,50 @@ body {
 
 #relay-panel { grid-area: relay; }
 #post-panel { grid-area: post; }
-#relay-summary, #post-status, #post-count { font-size: .85rem; }
+#relay-summary, #post-notice, #post-status, #post-count { font-size: .85rem; }
 #relay-status { list-style: none; padding: 0; margin: 0; font-size: .85rem; }
 #relay-status li { padding: 6px 0; border-top: 1px solid #285e28; }
 #relay-status li span { display: block; color: #bbb; }
 #relay-status li[data-phase="connected"] span { color: #0f0; }
 #relay-status li[data-result="failed"] span { color: #ff9b9b; }
 #relay-status li[data-result="partial"] span { color: #ffd480; }
+#post-editor {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: #080808;
+  border: 2px solid #0f0;
+  border-radius: 6px;
+  margin: 4px 0 8px;
+}
 #post-text {
   display: block;
   width: 100%;
-  max-width: 100%;
   min-width: 0;
-  align-self: stretch;
-  min-height: 104px;
-  resize: vertical;
-  background: #080808;
+  min-height: 40px;
+  resize: none;
+  background: transparent;
   color: #0f0;
-  border: 2px solid #0f0;
-  border-radius: 6px;
+  border: 0;
+  border-radius: 4px;
   font: inherit;
-  padding: 10px;
-  margin: 5px 0 10px;
+  padding: 8px 10px;
+}
+#post-count {
+  align-self: flex-end;
+  flex-shrink: 0;
+  padding: 0 8px 2px;
+  color: #bbb;
 }
 #post-text::placeholder { color: #a1a1a1; }
-#post-text:focus-visible { outline: 2px solid #0f0; outline-offset: 2px; }
+#post-editor:focus-within { outline: 2px solid #0f0; outline-offset: 2px; }
+#post-text:focus-visible { outline: none; }
 #post-text:disabled { color: #a1a1a1; cursor: not-allowed; }
 .post-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-#post-status { margin-bottom: 0; }
+#post-notice, #post-status { margin: 4px 0 0; }
+#relay-status small { font-size: .72rem; color: #bbb; }
 
 
 .nostr-note { font-size: 0.85rem; color: #bbb; }
@@ -133,13 +149,9 @@ body {
     padding: 10px 16px;
   }
   #post-panel h2 { margin-bottom: 4px; }
-  #post-text {
-    flex: 1 1 0;
-    min-height: 40px;
-    resize: none;
-    margin: 4px 0 8px;
-  }
-  #post-panel > :not(#post-text) { flex-shrink: 0; }
+  #post-editor { flex: 1 1 0; min-height: 55px; }
+  #post-text { flex: 1 1 0; min-height: 32px; }
+  #post-panel > :not(#post-editor) { flex-shrink: 0; }
   #post-status { margin-top: 4px; }
 }
 
@@ -147,10 +159,10 @@ body {
    summaries sit along the bottom; opening them expands below the main panels. */
 @media (max-width: 680px) {
   #container {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-template-areas: "game game" "post post" "log relay";
-    grid-template-rows: minmax(280px, calc((100dvh - 78px) * 0.7))
-                        minmax(172px, calc((100dvh - 78px) * 0.3)) auto;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "game" "post" "log" "relay";
+    grid-template-rows: minmax(260px, calc((100dvh - 128px) * .73))
+                        minmax(156px, calc((100dvh - 128px) * .27)) auto auto;
     gap: 8px;
     margin: 8px auto;
     padding: 0 8px;
@@ -165,17 +177,11 @@ body {
   #game .choice, #post-send { padding: 8px 12px; min-height: 44px; }
   #post-panel { display: flex; flex-direction: column; }
   #post-panel h2 { margin: 0 0 2px; }
-  #post-panel label { font-size: .8rem; }
-  #post-text {
-    flex: 1 1 0;
-    min-height: 36px;
-    resize: none;
-    margin: 3px 0 6px;
-    padding: 6px 8px;
-    font-size: 16px;
-  }
-  #post-panel > :not(#post-text) { flex-shrink: 0; }
-  #post-status { margin: 3px 0 0; font-size: .75rem; line-height: 1.35; }
+  #post-editor { flex: 1 1 0; min-height: 52px; margin: 3px 0 6px; }
+  #post-text { flex: 1 1 0; min-height: 28px; padding: 4px 8px; font-size: 16px; }
+  #post-count { font-size: .75rem; line-height: 1.2; }
+  #post-panel > :not(#post-editor) { flex-shrink: 0; }
+  #post-notice, #post-status { margin: 3px 0 0; font-size: .75rem; line-height: 1.35; }
   #log-panel, #relay-panel { align-self: start; padding: 0 8px; }
   #log-panel summary, #relay-panel summary {
     display: list-item;
@@ -186,8 +192,4 @@ body {
   #log { max-height: 220px; padding-bottom: 8px; }
   #relay-status { margin-bottom: 8px; }
   #relay-summary { margin: 0 0 6px; }
-  /* Keep expanded utilities readable at phone widths. */
-  #container:has(#log-panel[open], #relay-panel[open]) {
-    grid-template-areas: "game game" "post post" "log log" "relay relay";
-  }
 }
