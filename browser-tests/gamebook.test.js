@@ -233,8 +233,15 @@ test("four-panel responsive layout and ordinary public note with safe retry", as
     assert.ok(geometry.log.width < geometry.game.width / 2);
     assert.equal(geometry.log.x, geometry.relay.x);
     assert.equal(geometry.game.x, geometry.post.x);
-    assert.equal(geometry.relay.y, geometry.post.y);
-    assert.equal(geometry.log.y + geometry.log.height, geometry.relay.y);
+    assert.ok(geometry.log.y + geometry.log.height < geometry.relay.y);
+    assert.ok(geometry.relay.y < geometry.post.y);
+    const logRatio = geometry.log.height / (geometry.log.height + geometry.relay.height);
+    assert.ok(logRatio >= .37 && logRatio <= .43, `log ratio: ${logRatio}`);
+    assert.equal(await page.evaluate(() => {
+      const a = getComputedStyle(document.getElementById("log-panel"));
+      const b = getComputedStyle(document.getElementById("relay-panel"));
+      return parseFloat(a.borderBottomWidth) >= 2 && parseFloat(b.borderTopWidth) >= 2;
+    }), true);
     const gameRatio = geometry.game.height / (geometry.game.height + geometry.post.height);
     assert.ok(gameRatio >= 0.67 && gameRatio <= 0.73, `game ratio: ${gameRatio}`);
     assert.ok(geometry.post.y + geometry.post.height <= 800);
@@ -250,13 +257,15 @@ test("four-panel responsive layout and ordinary public note with safe retry", as
     assert.equal(await page.locator("#post-send").isDisabled(), true);
     await click(page, "Nostrにログイン");
     await click(page, "ブラウザー拡張機能");
-    await page.getByText(/履歴取得中（通信終了後は切断）/).waitFor();
-    await page.getByText("接続済み・通信中", { exact: true }).first().waitFor();
+    await page.locator("#relay-summary").getByText(/履歴取得中/).waitFor();
+    await page.getByText("接続済み", { exact: true }).first().waitFor();
     // Wait until every mock relay has the subscription before replying.
     await page.waitForFunction(() => document.querySelectorAll('#relay-status li[data-phase="connected"]').length === 4);
+    for (let i=0;i<40 && historyReplies.length<4;i++) await new Promise(r=>setTimeout(r,25));
+    assert.equal(historyReplies.length,4);
     for (const reply of historyReplies) reply();
     await page.getByText(/履歴 4\/4 完了/).first().waitFor();
-    assert.equal(await page.getByText("切断済み・成功", { exact: true }).count(), 4);
+    assert.equal(await page.getByText("接続済み・成功", { exact: true }).count(), 4);
     const textbox = page.locator("#post-text");
     const send = page.locator("#post-send");
     await textbox.fill("   ");
@@ -321,7 +330,7 @@ test("four-panel responsive layout and ordinary public note with safe retry", as
 
 test("login discovers NIP-65 relays, queries selected list, publishes only to write relays", async () => {
   const page = await browser.newPage();
-  const queries = [], posts = [];
+  const queries = [], posts = [], sockets = new Map(), closed = [];
   const list = finalizeEvent({
     kind: 10002, created_at: 1700000100, content: "",
     tags: [["r","wss://reader.example","read"],["r","wss://writer.example","write"],["r","wss://both.example"]]
@@ -334,6 +343,12 @@ test("login discovers NIP-65 relays, queries selected list, publishes only to wr
     });
     await page.routeWebSocket(/wss:\/\//, ws => {
       const host = new URL(ws.url()).hostname;
+      if (host.endsWith(".example")) {
+        const instances = sockets.get(host) ?? [];
+        instances.push(ws);
+        sockets.set(host, instances);
+        ws.onClose(() => closed.push(host));
+      }
       ws.onMessage(message => {
         const event = JSON.parse(message);
         if (event[0] === "REQ") {
@@ -355,6 +370,10 @@ test("login discovers NIP-65 relays, queries selected list, publishes only to wr
     assert.deepEqual(queries.filter(([,kind])=>kind===1).map(([host])=>host).sort(),
       ["both.example","reader.example","writer.example"]);
     assert.equal(await page.locator("#relay-status li").count(),3);
+    assert.equal(await page.locator('#relay-status li[data-phase="connected"]').count(),3);
+    assert.equal(closed.length,0);
+    assert.equal(await page.locator("#post-send").textContent(),"Nostrに投稿する");
+    assert.equal(await page.getByRole("heading",{name:"Nostr投稿",exact:true}).count(),0);
     assert.match(await page.locator("#relay-status").textContent(),/reader\.example.*読み取り/);
     assert.match(await page.locator("#relay-status").textContent(),/writer\.example.*書き込み/);
     assert.equal(await page.locator("#post-text").getAttribute("placeholder"),"本文を入力...");
@@ -364,5 +383,15 @@ test("login discovers NIP-65 relays, queries selected list, publishes only to wr
     await page.locator("#post-send").click();
     await page.getByText(/投稿しました（投稿受理 2\/2）/).waitFor();
     assert.deepEqual(posts.map(p=>p.host).sort(),["both.example","writer.example"]);
+    assert.ok([...sockets.values()].every(instances=>instances.length===1));
+    assert.equal(closed.length,0);
+    await sockets.get("reader.example")[0].close({code:1000,reason:"test disconnect"});
+    await page.getByText(/再接続待ち/).waitFor();
+    await page.waitForFunction(() => document.querySelectorAll('#relay-status li[data-phase="connected"]').length === 3);
+    assert.equal(sockets.get("reader.example").length,2);
+    assert.equal(sockets.get("writer.example").length,1);
+    await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent("pagehide")));
+    for (let i=0;i<40 && closed.filter(host=>host!=="reader.example").length<2;i++) await new Promise(r=>setTimeout(r,25));
+    assert.ok(closed.includes("both.example") && closed.includes("writer.example"));
   } finally { await page.close(); }
 });

@@ -1,6 +1,6 @@
 import { loadScenario } from "./scenario.js";
 import { createEndingStore, ENDING_KEY_PREFIX } from "./storage.js";
-import { createNostrClient, DISCOVERY_URLS, defaultRelayList, MAX_NOTE_LENGTH } from "./relay.js";
+import { createNostrClient, createRelaySession, DISCOVERY_URLS, defaultRelayList, MAX_NOTE_LENGTH } from "./relay.js?v=6";
 import { createLogin, safeAuthError } from "./auth.js";
 import { log } from "./logger.js";
 
@@ -36,6 +36,29 @@ let discovering = false;
 const writeUrls = () => relayList.entries.filter(entry => entry.write).map(entry => entry.url);
 const hasWriteRelay = () => relayList.entries.some(entry => entry.write);
 const relayPhases = new Map();
+const connectionPhases = new Map();
+let relaySession, sessionUrls = "";
+let pageSuspended = false;
+function closeRelaySession() {
+  relaySession?.close();
+  relaySession = undefined;
+  sessionUrls = "";
+  connectionPhases.clear();
+}
+function useRelaySession(token) {
+  const urls = relayList.entries.map(entry => entry.url);
+  const key = JSON.stringify([...urls].sort());
+  if (relaySession && key === sessionUrls) return;
+  closeRelaySession();
+  sessionUrls = key;
+  relaySession = createRelaySession(urls, {
+    onProgress: (url, phase) => {
+      if (generation !== token) return;
+      connectionPhases.set(url, phase);
+      updateRelayPanel();
+    }
+  });
+}
 let relayOperation = "";
 let screen = { type: "loading" };
 
@@ -111,17 +134,18 @@ function updateNostrControls() {
 
 function updateRelayPanel() {
   relaySummary.textContent = account
-    ? relayOperation ? `${relayOperation}中（通信終了後は切断）` : `${communication}（通信終了後は切断）`
+    ? relayOperation ? `${relayOperation}中` : communication
     : "未ログイン（接続していません）";
   relayStatus.replaceChildren();
   const entries = discovering ? DISCOVERY_URLS.map(url => ({ url })) : relayList.entries;
   if (account && !discovering) {
     relaySummary.textContent += relayList.source === "nip65" ? " / 本人のリレーリスト" : " / 既定リレー";
     if (!entries.length) relaySummary.textContent += " / 利用可能なリレーなし";
+    else relaySummary.textContent += ` / 接続 ${entries.filter(entry => connectionPhases.get(entry.url) === "connected").length}/${entries.length}`;
   }
   for (const { url, read, write } of entries) {
     const result = relayResults.find(entry => entry.url === url);
-    const phase = relayPhases.get(url);
+    const phase = discovering ? relayPhases.get(url) : connectionPhases.get(url);
     const item = document.createElement("li");
     item.textContent = url.replace(/^wss:\/\//, "");
     if (!discovering) {
@@ -130,14 +154,13 @@ function updateRelayPanel() {
       item.append(marker);
     }
     const status = document.createElement("span");
-    if (!account) status.textContent = "未接続";
-    else if (result) {
+    const phaseLabel = { connecting: "接続中…", connected: "接続済み", reconnecting: "再接続待ち", closed: "切断済み" }[phase] ?? "未接続";
+    status.textContent = account ? phaseLabel : "未接続";
+    if (account && phase) item.dataset.phase = phase;
+    if (account && result && !discovering) {
       const label = result.status === "success" ? "成功" : result.status === "partial" ? "部分取得" : "失敗";
-      status.textContent = `切断済み・${label}${result.reason ? "（" + result.reason + "）" : ""}`;
+      status.textContent += `・${label}${result.reason ? "（" + result.reason + "）" : ""}`;
       item.dataset.result = result.status;
-    } else {
-      status.textContent = { connecting: "接続中…", connected: "接続済み・通信中", closed: "切断済み・結果待ち" }[phase] ?? "未接続";
-      if (phase) item.dataset.phase = phase;
     }
     item.append(status);
     relayStatus.append(item);
@@ -175,7 +198,7 @@ function updatePostControls() {
   postText.disabled = !eligible || loginBusy || sending;
   postSend.disabled = !eligible || !hasWriteRelay() || loginBusy || sending || refreshing ||
     !postText.value.trim() || postText.value.length > MAX_NOTE_LENGTH;
-  postSend.textContent = sendingNote ? "投稿中…" : "投稿する";
+  postSend.textContent = sendingNote ? "投稿中…" : "Nostrに投稿する";
   postCount.textContent = `${postText.value.length} / ${MAX_NOTE_LENGTH}`;
   postStatus.textContent = !account ? "署名可能なNostrアカウントでログインすると投稿できます。"
     : !canSign ? "閲覧専用ログインでは投稿できません。"
@@ -203,7 +226,7 @@ function showScene(id) {
 }
 
 async function refreshHistory() {
-  if (!account || refreshing || sending) return;
+  if (!account || refreshing || sending || pageSuspended) return;
   const identity = account, token = generation;
   refreshing = true;
   communication = "リレーリスト取得中";
@@ -224,11 +247,12 @@ async function refreshHistory() {
     discovering = false;
     writeLog(relayList.source === "nip65" ? `本人のリレーリスト: ${relayList.entries.length} 件${relayList.truncated ? "（取得上限あり）" : ""}`
       : "本人のリレーリストが見つからないため既定リレーを使用します。");
+    useRelaySession(token);
     communication = "履歴取得中";
     beginRelayOperation("履歴取得");
     render();
     const result = await nostr.history(identity, scenes, { onProgress: relayProgress(token),
-      targetUrls: relayList.entries.map(entry => entry.url) });
+      targetUrls: relayList.entries.map(entry => entry.url), session: relaySession });
     if (token !== generation) return;
     // Retain valid records already read, including partial responses.
     for (const ending of result.endings) remoteEndings.add(ending);
@@ -252,6 +276,7 @@ function sessionChanged(session) {
   const changed = account !== identity || method !== session.method || canSign !== session.canSign;
   if (!changed) return;
   generation++;
+  closeRelaySession();
   // Drafts belong to this login session, not to the next account.
   postText.value = "";
   noteFeedback = "";
@@ -300,7 +325,7 @@ async function publishResult(scene) {
     const result = await nostr.publish(login, identity, scene, {
       isCurrent: () => token === generation && account === identity && canSign,
       signerTimeout: method === "nip46" ? 300000 : 90000,
-      onProgress: relayProgress(token), targetUrls: writeUrls()
+      targetUrls: writeUrls(), session: relaySession
     });
     if (token !== generation) return;
     if (result.success > 0) remoteEndings.add(scene.id);
@@ -333,7 +358,7 @@ async function publishNote() {
     const result = await nostr.publishNote(login, identity, content, {
       isCurrent: () => token === generation && account === identity && canSign,
       signerTimeout: method === "nip46" ? 300000 : 90000,
-      onProgress: relayProgress(token), targetUrls: writeUrls()
+      targetUrls: writeUrls(), session: relaySession
     });
     if (token !== generation) return;
     relayResults = result.results;
@@ -376,6 +401,17 @@ async function initialize() {
   }
 }
 
+window.addEventListener("pagehide", () => {
+  pageSuspended = true;
+  generation++;
+  closeRelaySession();
+  refreshing = false;
+  discovering = false;
+});
+window.addEventListener("pageshow", event => {
+  pageSuspended = false;
+  if (event.persisted && account && !relaySession) void refreshHistory();
+});
 window.addEventListener("storage", event => {
   if (event.key?.startsWith(ENDING_KEY_PREFIX) && screen.type === "endings") render();
 });
