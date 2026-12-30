@@ -65,7 +65,7 @@ body {
 
 #relay-panel { grid-area: relay; }
 #post-panel { grid-area: post; }
-#relay-summary, #post-notice, #post-status, #post-count { font-size: .85rem; }
+#relay-summary, #post-notice, #post-count { font-size: .85rem; }
 #relay-status { list-style: none; padding: 0; margin: 0; font-size: .85rem; }
 #relay-status li { padding: 6px 0; border-top: 1px solid #285e28; }
 #relay-status li span { display: block; color: #bbb; }
@@ -108,7 +108,7 @@ body {
 #post-text:focus-visible { outline: none; }
 #post-text:disabled { color: #a1a1a1; cursor: not-allowed; }
 .post-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-#post-notice, #post-status { margin: 4px 0 0; }
+#post-notice { margin: 4px 0 0; }
 #relay-status small { font-size: .72rem; color: #bbb; }
 
 
@@ -162,7 +162,6 @@ body {
   #post-editor { flex: 1 1 0; min-height: 55px; }
   #post-text { flex: 1 1 0; min-height: 32px; }
   #post-panel > :not(#post-editor) { flex-shrink: 0; }
-  #post-status { margin-top: 4px; }
 }
 
 /* On phones, size the main panels using the stable small viewport. Browser
@@ -192,7 +191,7 @@ body {
   #post-text { flex: 1 1 0; min-height: 28px; padding: 4px 8px; font-size: 16px; }
   #post-count { font-size: .75rem; line-height: 1.2; }
   #post-panel > :not(#post-editor) { flex-shrink: 0; }
-  #post-notice, #post-status { margin: 3px 0 0; font-size: .75rem; line-height: 1.35; }
+  #post-notice { margin: 3px 0 0; font-size: .75rem; line-height: 1.35; }
   #log-panel, #relay-panel { align-self: start; padding: 0 8px; }
   #log-panel summary, #relay-panel summary {
     display: list-item;

@@ -12,7 +12,8 @@ const secret = generateSecretKey();
 const pubkey = getPublicKey(secret);
 const memory = (initial = {}) => {
   const data = new Map(Object.entries(initial));
-  return { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value) };
+  return { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value),
+    removeItem: key => data.delete(key), get length() { return data.size; }, key: i => [...data.keys()][i] ?? null };
 };
 const sign = event => finalizeEvent(structuredClone(event), secret);
 
@@ -233,7 +234,7 @@ test("NIP-65 signed list normalizes endpoints, combines modes and rejects unsafe
   assert.equal(readRelayList(large,pubkey,verifyEvent).truncated,true);
 });
 
-test("relay discovery selects the latest signed list, preserves partial results and falls back only if absent", async () => {
+test("relay discovery selects the latest signed list, preserves partial results and returns no relays if absent", async () => {
   const library = await import("../JS/vendor/nostr.js");
   const old = sign({kind:10002,created_at:100,tags:[["r","wss://old.example"]],content:""});
   const latest = sign({kind:10002,created_at:200,tags:[["r","wss://new.example","write"]],content:""});
@@ -257,7 +258,7 @@ test("relay discovery selects the latest signed list, preserves partial results 
   assert.equal(list.source,"nip65");
   assert.deepEqual(list.entries,[{url:"wss://new.example",read:false,write:true}]);
   absent=true;
-  assert.equal((await client.fetchRelayList(pubkey)).source,"default");
+  assert.deepEqual(await client.fetchRelayList(pubkey),{source:"none",entries:[]});
 });
 
 test("persistent relay session shares a connection and cancels backoff on close", async () => {
@@ -302,4 +303,22 @@ test("closing relay session during connection prevents task execution", async ()
   session.close();
   await assert.rejects(pending);
   assert.equal(calls,0);
+});
+
+test("reset clears current, obsolete and migrated endings without touching unrelated keys", () => {
+  const storage = memory({ [SAVE_KEY]: JSON.stringify(["swim"]), endings: JSON.stringify([raw.bridge.end]),
+    [endingKey("obsolete")]: "1", "keytten:login": "keep" });
+  const a = createEndingStore(scenes, storage), b = createEndingStore(scenes, storage);
+  assert.equal(a.has("swim"), true);
+  assert.equal(b.has("swim"), true);
+  assert.equal(a.unlock("bridge"), true);
+  assert.equal(a.reset(), true);
+  b.sync(endingKey("swim"), null);
+  for (const id of ["swim","bridge","obsolete"]) assert.equal(storage.getItem(endingKey(id)), null);
+  assert.equal(b.has("swim"), false);
+  assert.equal(storage.getItem(SAVE_KEY), null);
+  assert.equal(storage.getItem("endings"), null);
+  assert.equal(storage.getItem("keytten:login"), "keep");
+  assert.equal(createEndingStore(scenes, storage).has("swim"), false);
+  assert.equal(a.unlock("swim"), true);
 });

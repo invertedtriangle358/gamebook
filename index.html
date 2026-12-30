@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' wss:; img-src 'self' data:; frame-src https://nosskey.app; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Nostrゲームブック</title>
-  <link rel="stylesheet" href="novelgame.css?v=7">
+  <link rel="stylesheet" href="novelgame.css?v=8">
 </head>
 <body>
   <main id="container">
@@ -30,7 +30,6 @@
         <button id="post-send" type="button" class="choice" disabled>Nostrに投稿する</button>
       </div>
       <p id="post-notice">投稿はリレーに送信され、外部に公開されます。</p>
-      <p id="post-status" role="status">署名可能なNostrアカウントでログインすると投稿できます。</p>
     </section>
     <details id="log-panel" open>
       <summary>ログ</summary>
@@ -38,11 +37,11 @@
     </details>
     <details id="relay-panel" open>
       <summary>リレー</summary>
-      <p id="relay-summary" role="status">未ログイン</p>
+      <p id="relay-summary" role="status" hidden></p>
       <button id="nostr-refresh" type="button" class="choice" hidden>履歴を再取得</button>
       <ul id="relay-status" aria-label="リレー通信状態"></ul>
     </details>
   </main>
-  <script type="module" src="./JS/main.js?v=7"></script>
+  <script type="module" src="./JS/main.js?v=8"></script>
 </body>
 </html>

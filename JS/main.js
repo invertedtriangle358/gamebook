@@ -1,6 +1,6 @@
 import { loadScenario } from "./scenario.js";
-import { createEndingStore, ENDING_KEY_PREFIX } from "./storage.js";
-import { createNostrClient, createRelaySession, DISCOVERY_URLS, defaultRelayList, MAX_NOTE_LENGTH } from "./relay.js?v=6";
+import { createEndingStore, ENDING_KEY_PREFIX } from "./storage.js?v=8";
+import { createNostrClient, createRelaySession, MAX_NOTE_LENGTH } from "./relay.js?v=8";
 import { createLogin, safeAuthError } from "./auth.js";
 import { log } from "./logger.js";
 
@@ -16,7 +16,6 @@ const relaySummary = document.getElementById("relay-summary");
 const postText = document.getElementById("post-text");
 const postSend = document.getElementById("post-send");
 const postCount = document.getElementById("post-count");
-const postStatus = document.getElementById("post-status");
 const writeLog = msg => log(msg, logEl);
 const nostr = createNostrClient();
 
@@ -27,15 +26,10 @@ let loginBusy = false;
 let refreshing = false;
 let sending = false;
 let sendingNote = false;
-let noteFeedback = "";
 let generation = 0;
-let communication = "未取得";
-let relayResults = [];
-let relayList = { source: "default", entries: defaultRelayList() };
-let discovering = false;
+let relayList = { source: "none", entries: [] };
 const writeUrls = () => relayList.entries.filter(entry => entry.write).map(entry => entry.url);
 const hasWriteRelay = () => relayList.entries.some(entry => entry.write);
-const relayPhases = new Map();
 const connectionPhases = new Map();
 let relaySession, sessionUrls = "";
 let pageSuspended = false;
@@ -59,7 +53,6 @@ function useRelaySession(token) {
     }
   });
 }
-let relayOperation = "";
 let screen = { type: "loading" };
 
 function addButton(label, action, disabled = false) {
@@ -85,6 +78,7 @@ function render() {
     textEl.textContent = "Nostrゲームブック";
     addButton("ゲームスタート", () => showScene("start"));
     addButton("エンディング一覧", () => navigate({ type: "endings" }));
+    addButton("リセット", resetEndings, loginBusy || sending || refreshing);
   } else if (screen.type === "endings") {
     textEl.textContent = "エンディング一覧";
     for (const scene of scenes.values()) {
@@ -134,35 +128,21 @@ function updateNostrControls() {
 }
 
 function updateRelayPanel() {
-  relaySummary.textContent = account
-    ? relayOperation ? `${relayOperation}中` : communication
-    : "未ログイン（接続していません）";
   relayStatus.replaceChildren();
-  const entries = discovering ? DISCOVERY_URLS.map(url => ({ url })) : relayList.entries;
-  if (account && !discovering) {
-    relaySummary.textContent += relayList.source === "nip65" ? " / 本人のリレーリスト" : " / 既定リレー";
-    if (!entries.length) relaySummary.textContent += " / 利用可能なリレーなし";
-    else relaySummary.textContent += ` / 接続 ${entries.filter(entry => connectionPhases.get(entry.url) === "connected").length}/${entries.length}`;
-  }
+  const entries = account ? relayList.entries : [];
+  relaySummary.hidden = !entries.length;
+  relaySummary.textContent = entries.length
+    ? `接続 ${entries.filter(entry => connectionPhases.get(entry.url) === "connected").length}/${entries.length}` : "";
   for (const { url, read, write } of entries) {
-    const result = relayResults.find(entry => entry.url === url);
-    const phase = discovering ? relayPhases.get(url) : connectionPhases.get(url);
+    const phase = connectionPhases.get(url);
     const item = document.createElement("li");
     item.textContent = url.replace(/^wss:\/\//, "");
-    if (!discovering) {
-      const marker = document.createElement("small");
-      marker.textContent = read && write ? " 読み書き" : write ? " 書き込み" : " 読み取り";
-      item.append(marker);
-    }
+    const marker = document.createElement("small");
+    marker.textContent = read && write ? " 読み書き" : write ? " 書き込み" : " 読み取り";
+    item.append(marker);
     const status = document.createElement("span");
-    const phaseLabel = { connecting: "接続中…", connected: "接続済み", reconnecting: "再接続待ち", closed: "切断済み" }[phase] ?? "未接続";
-    status.textContent = account ? phaseLabel : "未接続";
-    if (account && phase) item.dataset.phase = phase;
-    if (account && result && !discovering) {
-      const label = result.status === "success" ? "成功" : result.status === "partial" ? "部分取得" : "失敗";
-      status.textContent += `・${label}${result.reason ? "（" + result.reason + "）" : ""}`;
-      item.dataset.result = result.status;
-    }
+    status.textContent = { connecting: "接続中…", connected: "接続済み", reconnecting: "再接続待ち", closed: "切断済み" }[phase] ?? "未接続";
+    if (phase) item.dataset.phase = phase;
     item.append(status);
     relayStatus.append(item);
   }
@@ -175,25 +155,6 @@ function logRelayResults(results) {
   }
 }
 
-function beginRelayOperation(label) {
-  relayOperation = label;
-  relayResults = [];
-  relayPhases.clear();
-}
-
-function finishRelayOperation() {
-  relayOperation = "";
-  relayPhases.clear();
-}
-
-function relayProgress(token) {
-  return (url, phase) => {
-    if (token !== generation) return;
-    relayPhases.set(url, phase);
-    updateRelayPanel();
-  };
-}
-
 function updatePostControls() {
   const eligible = Boolean(account && canSign);
   postText.disabled = !eligible || loginBusy || sending;
@@ -201,11 +162,6 @@ function updatePostControls() {
     !postText.value.trim() || postText.value.length > MAX_NOTE_LENGTH;
   postSend.textContent = sendingNote ? "投稿中…" : "Nostrに投稿する";
   postCount.textContent = `${postText.value.length} / ${MAX_NOTE_LENGTH}`;
-  postStatus.textContent = !account ? "署名可能なNostrアカウントでログインすると投稿できます。"
-    : !canSign ? "閲覧専用ログインでは投稿できません。"
-    : refreshing ? "リレー情報を取得中…" : !hasWriteRelay() ? "投稿先のリレーがありません。"
-    : sendingNote ? "" : noteFeedback;
-  postStatus.hidden = !postStatus.textContent;
 }
 
 function navigate(next) {
@@ -214,6 +170,13 @@ function navigate(next) {
 }
 
 function showTitle() { navigate({ type: "title" }); }
+
+function resetEndings() {
+  if (loginBusy || sending || refreshing) return;
+  if (!window.confirm("すべてのクリアデータを削除し初期状態にしますか\n（Nostrに公開済みの記録は削除されません）")) return;
+  writeLog(store.reset() ? "端末のクリアデータをリセットしました。" : "クリアデータの削除に失敗しました。");
+  showTitle();
+}
 
 function showScene(id) {
   const scene = scenes.get(id);
@@ -230,12 +193,10 @@ async function refreshHistory() {
   if (!account || refreshing || sending || pageSuspended) return;
   const identity = account, token = generation;
   refreshing = true;
-  communication = "リレーリスト取得中";
-  discovering = true;
-  beginRelayOperation("リレーリスト取得");
+  writeLog("リレー情報を取得中…");
   render();
   try {
-    const discovered = await nostr.fetchRelayList(identity, { onProgress: relayProgress(token) });
+    const discovered = await nostr.fetchRelayList(identity);
     if (token !== generation) return;
     if (discovered.source === "nip65" || relayList.source !== "nip65") {
       // Retain a previously verified newer list on a temporary discovery failure.
@@ -245,30 +206,31 @@ async function refreshHistory() {
         relayList = discovered;
       }
     }
-    discovering = false;
-    writeLog(relayList.source === "nip65" ? `本人のリレーリスト: ${relayList.entries.length} 件${relayList.truncated ? "（取得上限あり）" : ""}`
-      : "本人のリレーリストが見つからないため既定リレーを使用します。");
+    if (!relayList.entries.length) {
+      closeRelaySession();
+      writeLog("本人の利用可能なリレーが見つかりません。履歴・投稿は利用できません。");
+      return;
+    }
+    if (discovered.source === "none") writeLog("取得済みのリレーリストを使用します。");
+    writeLog(`本人のリレーリスト: ${relayList.entries.length} 件${relayList.truncated ? "（取得上限あり）" : ""}`);
+    if (canSign && !hasWriteRelay()) writeLog("投稿先の書き込み可能なリレーがありません。");
     useRelaySession(token);
-    communication = "履歴取得中";
-    beginRelayOperation("履歴取得");
+    writeLog("履歴取得中…");
     render();
-    const result = await nostr.history(identity, scenes, { onProgress: relayProgress(token),
+    const result = await nostr.history(identity, scenes, {
       targetUrls: relayList.entries.map(entry => entry.url), session: relaySession });
     if (token !== generation) return;
     // Retain valid records already read, including partial responses.
     for (const ending of result.endings) remoteEndings.add(ending);
-    relayResults = result.results;
     logRelayResults(result.results);
-    communication = `履歴 ${result.success}/${result.total} 完了・${result.partial} 部分取得`;
-    writeLog(`履歴読込: ${communication}、${result.endings.size} 件`);
+    writeLog(`履歴読込: 履歴 ${result.success}/${result.total} 完了・${result.partial} 部分取得、${result.endings.size} 件`);
     if (result.total && !result.success && !result.partial) writeLog("リレーから履歴を取得できませんでした。ゲームは続けられます。");
   } catch {
     if (token === generation) {
-      communication = "取得失敗";
       writeLog("履歴取得に失敗しました。再取得できます。");
     }
   } finally {
-    if (token === generation) { refreshing = false; discovering = false; finishRelayOperation(); render(); }
+    if (token === generation) { refreshing = false; render(); }
   }
 }
 
@@ -280,18 +242,16 @@ function sessionChanged(session) {
   closeRelaySession();
   // Drafts belong to this login session, not to the next account.
   postText.value = "";
-  noteFeedback = "";
   nostr.clearNoteRetry();
-  finishRelayOperation();
   account = identity;
+  if (account) writeLog("Nostrにログインしました。");
+  else writeLog("Nostrからログアウトしました。");
   method = session.method;
   canSign = !!identity && session.canSign;
+  if (identity && !canSign) writeLog("閲覧専用ログインでは投稿できません。");
   remoteEndings = new Set();
   refreshing = false;
-  relayResults = [];
-  relayList = { source: "default", entries: defaultRelayList() };
-  discovering = false;
-  communication = "未取得";
+  relayList = { source: "none", entries: [] };
   render();
   if (account) void refreshHistory();
 }
@@ -320,7 +280,7 @@ async function publishResult(scene) {
   if (!account || !canSign || !hasWriteRelay() || sending || refreshing || loginBusy || remoteEndings.has(scene.id)) return;
   const identity = account, token = generation;
   sending = true;
-  beginRelayOperation("結果投稿");
+  writeLog("結果投稿中…");
   render();
   try {
     const result = await nostr.publish(login, identity, scene, {
@@ -330,16 +290,14 @@ async function publishResult(scene) {
     });
     if (token !== generation) return;
     if (result.success > 0) remoteEndings.add(scene.id);
-    relayResults = result.results;
     logRelayResults(result.results);
-    communication = `投稿受理 ${result.success}/${result.total}`;
+    const communication = `投稿受理 ${result.success}/${result.total}`;
     writeLog(`結果送信: ${communication}`);
     if (!result.success) writeLog("受理を確認できませんでした。同じイベントで再試行できます。端末の記録は保持されています。");
   } catch (error) {
     if (token === generation) writeLog("署名・送信失敗: " + safeAuthError(error));
   } finally {
     sending = false;
-    if (token === generation) finishRelayOperation();
     render();
     if (token !== generation && account) void refreshHistory();
   }
@@ -352,8 +310,7 @@ async function publishNote() {
   const identity = account, token = generation;
   sending = true;
   sendingNote = true;
-  noteFeedback = "";
-  beginRelayOperation("通常投稿");
+  writeLog("通常投稿中…");
   render();
   try {
     const result = await nostr.publishNote(login, identity, content, {
@@ -362,25 +319,21 @@ async function publishNote() {
       targetUrls: writeUrls(), session: relaySession
     });
     if (token !== generation) return;
-    relayResults = result.results;
     logRelayResults(result.results);
-    communication = `投稿受理 ${result.success}/${result.total}`;
+    const communication = `投稿受理 ${result.success}/${result.total}`;
     if (result.success) {
       postText.value = "";
-      noteFeedback = `投稿しました（${communication}）。`;
+      writeLog(`投稿しました（${communication}）。`);
     } else {
-      noteFeedback = "受理を確認できませんでした。本文は保持しました。同じ本文で再試行できます。";
+      writeLog(`投稿失敗（${communication}）：受理を確認できませんでした。本文は保持しました。同じ本文で再試行できます。`);
     }
-    writeLog("通常投稿: " + communication);
   } catch (error) {
     if (token === generation) {
-      noteFeedback = "署名・投稿に失敗しました。本文は保持しました。";
-      writeLog("通常投稿失敗: " + safeAuthError(error));
+      writeLog("署名・投稿に失敗しました。本文は保持しました。 " + safeAuthError(error));
     }
   } finally {
     sending = false;
     sendingNote = false;
-    if (token === generation) finishRelayOperation();
     render();
     if (token !== generation && account) void refreshHistory();
   }
@@ -407,18 +360,20 @@ window.addEventListener("pagehide", () => {
   generation++;
   closeRelaySession();
   refreshing = false;
-  discovering = false;
 });
 window.addEventListener("pageshow", event => {
   pageSuspended = false;
   if (event.persisted && account && !relaySession) void refreshHistory();
 });
 window.addEventListener("storage", event => {
-  if (event.key?.startsWith(ENDING_KEY_PREFIX) && screen.type === "endings") render();
+  if (event.key === null || event.key.startsWith(ENDING_KEY_PREFIX)) {
+    store?.sync(event.key, event.newValue);
+    if (screen.type === "endings") render();
+  }
 });
 nostrButton.addEventListener("click", openLogin);
 refreshButton.addEventListener("click", refreshHistory);
-postText.addEventListener("input", () => { noteFeedback = ""; updatePostControls(); });
+postText.addEventListener("input", updatePostControls);
 postSend.addEventListener("click", publishNote);
 const mobileLayout = window.matchMedia("(max-width: 680px)");
 function arrangeUtilityPanels() {

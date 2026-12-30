@@ -12,6 +12,9 @@ const root = resolve(import.meta.dirname, "..");
 const fixture = await readFile(resolve(root, "test/fixtures/sample.json"), "utf8");
 const secret = generateSecretKey();
 const pubkey = getPublicKey(secret);
+const testRelayList = finalizeEvent({ kind: 10002, created_at: 1700000100, content: "",
+  tags: ["relay.damus.io", "yabu.me", "r.kojira.io", "relay.barine.co"].map(host => ["r", "wss://" + host])
+}, secret);
 let server, browser, base;
 
 before(async () => {
@@ -97,6 +100,7 @@ test("explicit Nostr connect, signed history, public-confirmation and publish th
       ws.onMessage(message => {
         const event = JSON.parse(message);
         if (event[0] === "REQ") {
+          if (event[2].kinds.includes(10002)) ws.send(JSON.stringify(["EVENT", event[1], testRelayList]));
           if (event[2].kinds.includes(1)) { requested.push(event); ws.send(JSON.stringify(["EVENT", event[1], history])); }
           ws.send(JSON.stringify(["EOSE", event[1]]));
         } else if (event[0] === "EVENT") {
@@ -119,12 +123,23 @@ test("explicit Nostr connect, signed history, public-confirmation and publish th
     await click(page, "ゲームスタート");
     await click(page, "左の道");
     await click(page, "泳いで渡る");
-    page.on("dialog", dialog => { throw new Error("Unexpected app confirmation: " + dialog.type()); });
+    const rejectUnexpectedDialog = dialog => { throw new Error("Unexpected app confirmation: " + dialog.type()); };
+    page.on("dialog", rejectUnexpectedDialog);
     await click(page, "結果を公開投稿する");
     await page.getByRole("button", { name: "送信済み" }).waitFor();
     assert.equal(published.length, 4);
     assert.equal(new Set(published.map(event => event.id)).size, 1);
     assert.ok(published.every(event => event.pubkey === pubkey && event.tags.some(tag => tag[0] === "ending" && tag[1] === "swim")));
+    page.off("dialog", rejectUnexpectedDialog);
+    await click(page, "タイトルに戻る");
+    page.once("dialog", dialog => dialog.accept());
+    await click(page, "リセット");
+    await page.locator("#log").getByText(/端末のクリアデータをリセットしました/).waitFor();
+    await click(page, "エンディング一覧");
+    assert.match(await page.locator("#choices").textContent(), /水死エンド[^✅]*（Nostr）/);
+    assert.match(await page.locator("#choices").textContent(), /橋渡りエンド[^✅]*（Nostr）/);
+    assert.equal(await page.getByRole("button", { name: "Nostrアカウント管理" }).isVisible(), true);
+    assert.equal(published.length, 4);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -138,7 +153,10 @@ test("Keytten nsec login without persistence, signing and public-key-only login"
       page.on("pageerror", error => errors.push(error.message));
       await page.routeWebSocket(/wss:\/\//, ws => ws.onMessage(message => {
         const event = JSON.parse(message);
-        if (event[0] === "REQ") ws.send(JSON.stringify(["EOSE", event[1]]));
+        if (event[0] === "REQ") {
+          if (event[2].kinds.includes(10002)) ws.send(JSON.stringify(["EVENT", event[1], testRelayList]));
+          ws.send(JSON.stringify(["EOSE", event[1]]));
+        }
         if (event[0] === "EVENT") {
           published.push(event[1]);
           ws.send(JSON.stringify(["OK", event[1].id, true, ""]));
@@ -198,6 +216,22 @@ test("multi-tab achievements survive independent saves and update the open list"
     await list.reload();
     await click(list, "エンディング一覧");
     assert.equal(await list.locator("#choices").getByText(/✅/).count(), 2);
+    await click(a, "タイトルに戻る");
+    await a.evaluate(() => localStorage.setItem("unrelated", "keep"));
+    a.once("dialog", async dialog => {
+      assert.match(dialog.message(), /^すべてのクリアデータを削除し初期状態にしますか/);
+      await dialog.dismiss();
+    });
+    await click(a, "リセット");
+    assert.equal(await list.locator("#choices").getByText(/✅/).count(), 2);
+    a.once("dialog", dialog => dialog.accept());
+    await click(a, "リセット");
+    await a.locator("#log").getByText(/クリアデータをリセットしました/).waitFor();
+    await list.waitForFunction(() => !document.getElementById("choices").textContent.includes("✅"));
+    await list.reload();
+    await click(list, "エンディング一覧");
+    assert.equal(await list.locator("#choices").getByText(/✅/).count(), 0);
+    assert.equal(await a.evaluate(() => localStorage.getItem("unrelated")), "keep");
   } finally { await context.close(); }
 });
 
@@ -214,7 +248,10 @@ test("four-panel responsive layout and ordinary public note with safe retry", as
     await page.routeWebSocket(/wss:\/\//, ws => ws.onMessage(message => {
       const event = JSON.parse(message);
       if (event[0] === "REQ") {
-        if (event[2].kinds.includes(10002)) ws.send(JSON.stringify(["EOSE", event[1]]));
+        if (event[2].kinds.includes(10002)) {
+          ws.send(JSON.stringify(["EVENT", event[1], testRelayList]));
+          ws.send(JSON.stringify(["EOSE", event[1]]));
+        }
         else historyReplies.push(() => ws.send(JSON.stringify(["EOSE", event[1]])));
       }
       if (event[0] === "EVENT") {
@@ -261,11 +298,12 @@ test("four-panel responsive layout and ordinary public note with safe retry", as
       return button.bottom <= panel.bottom;
     }), true);
     await page.setViewportSize({ width: 1200, height: 800 });
-    assert.equal(await page.locator("#relay-status li").count(), 4);
+    assert.equal(await page.locator("#relay-status li").count(), 0);
+    assert.equal(await page.locator("#relay-summary").isVisible(), false);
     assert.equal(await page.locator("#post-send").isDisabled(), true);
     await click(page, "Nostrにログイン");
     await click(page, "ブラウザー拡張機能");
-    await page.locator("#relay-summary").getByText(/履歴取得中/).waitFor();
+    await page.locator("#log").getByText(/履歴取得中/).waitFor();
     await page.getByText("接続済み", { exact: true }).first().waitFor();
     // Wait until every mock relay has the subscription before replying.
     await page.waitForFunction(() => document.querySelectorAll('#relay-status li[data-phase="connected"]').length === 4);
@@ -273,7 +311,7 @@ test("four-panel responsive layout and ordinary public note with safe retry", as
     assert.equal(historyReplies.length,4);
     for (const reply of historyReplies) reply();
     await page.getByText(/履歴 4\/4 完了/).first().waitFor();
-    assert.equal(await page.getByText("接続済み・成功", { exact: true }).count(), 4);
+    assert.equal(await page.locator("#relay-status").getByText("接続済み", { exact: true }).count(), 4);
     const textbox = page.locator("#post-text");
     const send = page.locator("#post-send");
     await textbox.fill("   ");
@@ -285,16 +323,19 @@ test("four-panel responsive layout and ordinary public note with safe retry", as
     await send.click();
     await page.getByRole("button", { name: "投稿中…", exact: true }).waitFor();
     assert.equal(await send.isDisabled(), true);
-    assert.equal(await page.locator("#post-status").isVisible(), false);
+    assert.equal(await page.locator("#post-status").count(), 0);
+    assert.equal(await page.locator("#post-panel").getByText(/リレー情報を取得中|通常投稿中/).count(), 0);
     for (let i=0;i<80 && firstReplies.length<4;i++) await new Promise(r=>setTimeout(r,25));
     assert.equal(firstReplies.length,4);
     for (const reply of firstReplies) reply();
-    await page.getByText(/受理を確認できませんでした。本文は保持/).waitFor();
+    await page.locator("#log").getByText(/受理を確認できませんでした。本文は保持/).waitFor();
+    assert.equal(await page.locator("#post-panel").getByText(/投稿失敗/).count(), 0);
     assert.equal(await textbox.inputValue(), content);
     assert.equal(sent.length, 4);
     fail = false;
     await send.click();
-    await page.getByText(/投稿しました（投稿受理 4\/4）/).waitFor();
+    await page.locator("#log").getByText(/投稿しました（投稿受理 4\/4）/).waitFor();
+    assert.equal(await page.locator("#post-panel").getByText(/投稿しました/).count(), 0);
     assert.equal(await textbox.inputValue(), "");
     assert.equal(sent.length, 8);
     assert.equal(signatures, 1);
@@ -414,5 +455,36 @@ test("login discovers NIP-65 relays, queries selected list, publishes only to wr
     await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent("pagehide")));
     for (let i=0;i<40 && closed.filter(host=>host!=="reader.example").length<2;i++) await new Promise(r=>setTimeout(r,25));
     assert.ok(closed.includes("both.example") && closed.includes("writer.example"));
+  } finally { await page.close(); }
+});
+
+test("no signed NIP-65 list means no fallback history or publication", async () => {
+  const page = await browser.newPage();
+  const requests = [];
+  try {
+    await page.exposeFunction("testPublicKey", () => pubkey);
+    await page.exposeFunction("testSign", event => finalizeEvent(event, secret));
+    await page.addInitScript(() => {
+      window.nostr = { getPublicKey: () => window.testPublicKey(), signEvent: event => window.testSign(event) };
+    });
+    await page.routeWebSocket(/wss:\/\//, ws => ws.onMessage(message => {
+      const event = JSON.parse(message);
+      if (event[0] === "REQ") {
+        requests.push(event[2].kinds);
+        ws.send(JSON.stringify(["EOSE", event[1]]));
+      } else if (event[0] === "EVENT") requests.push("publication");
+    }));
+    await page.goto(base);
+    assert.equal(await page.locator("#relay-status li").count(), 0);
+    await click(page, "Nostrにログイン");
+    await click(page, "ブラウザー拡張機能");
+    await page.locator("#log").getByText(/本人の利用可能なリレーが見つかりません/).waitFor();
+    assert.ok(requests.length > 0);
+    assert.ok(requests.every(kinds => Array.isArray(kinds) && kinds.length === 1 && kinds[0] === 10002));
+    assert.equal(await page.locator("#relay-status li").count(), 0);
+    assert.equal(await page.locator("#relay-summary").isVisible(), false);
+    await page.locator("#post-text").fill("hello");
+    assert.equal(await page.locator("#post-send").isDisabled(), true);
+    assert.equal(await page.locator("#post-panel").getByText(/リレー情報を取得中|リレーが見つかりません/).count(), 0);
   } finally { await page.close(); }
 });
