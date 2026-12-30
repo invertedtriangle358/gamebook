@@ -9,6 +9,7 @@ const choicesEl = document.getElementById("choices");
 const logEl = document.getElementById("log");
 const nostrButton = document.getElementById("nostr-connect");
 const nostrStatus = document.getElementById("nostr-status");
+const nostrNote = document.getElementById("nostr-note");
 const refreshButton = document.getElementById("nostr-refresh");
 const relayStatus = document.getElementById("relay-status");
 const relaySummary = document.getElementById("relay-summary");
@@ -90,7 +91,8 @@ function render() {
 function updateNostrControls() {
   nostrButton.disabled = !scenes || loginBusy || sending;
   nostrButton.textContent = loginBusy ? "ログイン画面…" : account ? "Nostrアカウント管理" : "Nostrにログイン";
-  nostrStatus.textContent = account ? `ログイン済み（${canSign ? method : "閲覧のみ"}） / リレー: ${communication}` : "未ログイン（ゲームはそのまま遊べます）";
+  nostrStatus.textContent = account ? `ログイン済み（${canSign ? method : "閲覧のみ"}）` : "未ログイン（ゲームはそのまま遊べます）";
+  nostrNote.hidden = Boolean(account);
   refreshButton.hidden = !account;
   refreshButton.disabled = refreshing || sending || loginBusy;
   updateRelayPanel();
@@ -99,7 +101,7 @@ function updateNostrControls() {
 
 function updateRelayPanel() {
   relaySummary.textContent = account
-    ? relayOperation ? `${relayOperation}中（通信終了後は切断）` : "通信終了後は切断します。直近の結果を表示。"
+    ? relayOperation ? `${relayOperation}中（通信終了後は切断）` : `${communication}（通信終了後は切断）`
     : "未ログイン（接続していません）";
   relayStatus.replaceChildren();
   for (const url of RELAY_URLS) {
@@ -119,6 +121,13 @@ function updateRelayPanel() {
     }
     item.append(status);
     relayStatus.append(item);
+  }
+}
+
+function logRelayResults(results) {
+  for (const result of results) {
+    const label = result.status === "success" ? "成功" : result.status === "partial" ? "部分取得" : "失敗";
+    writeLog(`${new URL(result.url).host}: ${label}${result.reason ? "（" + result.reason + "）" : ""}`);
   }
 }
 
@@ -184,6 +193,7 @@ async function refreshHistory() {
     // Retain valid records already read, including partial responses.
     for (const ending of result.endings) remoteEndings.add(ending);
     relayResults = result.results;
+    logRelayResults(result.results);
     communication = `履歴 ${result.success}/${result.total} 完了・${result.partial} 部分取得`;
     writeLog(`履歴読込: ${communication}、${result.endings.size} 件`);
     if (!result.success && !result.partial) writeLog("リレーから履歴を取得できませんでした。ゲームは続けられます。");
@@ -254,6 +264,7 @@ async function publishResult(scene) {
     if (token !== generation) return;
     if (result.success > 0) remoteEndings.add(scene.id);
     relayResults = result.results;
+    logRelayResults(result.results);
     communication = `投稿受理 ${result.success}/${result.total}`;
     writeLog(`結果送信: ${communication}`);
     if (!result.success) writeLog("受理を確認できませんでした。同じイベントで再試行できます。端末の記録は保持されています。");
@@ -286,6 +297,7 @@ async function publishNote() {
     });
     if (token !== generation) return;
     relayResults = result.results;
+    logRelayResults(result.results);
     communication = `投稿受理 ${result.success}/${result.total}`;
     if (result.success) {
       postText.value = "";
@@ -331,4 +343,12 @@ nostrButton.addEventListener("click", openLogin);
 refreshButton.addEventListener("click", refreshHistory);
 postText.addEventListener("input", () => { noteFeedback = ""; updatePostControls(); });
 postSend.addEventListener("click", publishNote);
+const mobileLayout = window.matchMedia("(max-width: 680px)");
+function arrangeUtilityPanels() {
+  for (const id of ["log-panel", "relay-panel"]) {
+    document.getElementById(id).open = !mobileLayout.matches;
+  }
+}
+mobileLayout.addEventListener("change", arrangeUtilityPanels);
+arrangeUtilityPanels();
 initialize();

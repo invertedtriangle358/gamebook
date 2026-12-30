@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' wss:; img-src 'self' data:; frame-src https://nosskey.app; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Nostrゲームブック</title>
-  <link rel="stylesheet" href="novelgame.css">
+  <link rel="stylesheet" href="novelgame.css?v=4">
 </head>
 <body>
   <main id="container">
@@ -15,21 +15,11 @@
       <div class="nostr-controls">
         <button id="nostr-connect" type="button" class="choice" disabled>Nostrにログイン</button>
         <p id="nostr-status" role="status">未ログイン</p>
-        <p class="nostr-note">秘密鍵の直接入力より、拡張機能・外部署名を推奨します。</p>
-        <button id="nostr-refresh" type="button" class="choice" hidden>履歴を再取得</button>
+        <p id="nostr-note" class="nostr-note">秘密鍵の直接入力より、拡張機能・外部署名を推奨します。</p>
       </div>
       <div id="text" aria-live="polite">読み込み中…</div>
       <div id="choices"></div>
       <noscript>ゲームを遊ぶにはJavaScriptを有効にしてください。</noscript>
-    </section>
-    <aside id="log-panel" aria-label="ログ">
-      <h2>ログ</h2>
-      <div id="log" role="log" aria-live="polite"></div>
-    </aside>
-    <section id="relay-panel" aria-labelledby="relay-title">
-      <h2 id="relay-title">リレー</h2>
-      <p id="relay-summary" role="status">未ログイン</p>
-      <ul id="relay-status" aria-label="リレー通信状態"></ul>
     </section>
     <section id="post-panel" aria-labelledby="post-title">
       <h2 id="post-title">Nostr投稿</h2>
@@ -41,6 +31,16 @@
       </div>
       <p id="post-status" role="status">署名可能なNostrアカウントでログインすると投稿できます。</p>
     </section>
+    <details id="log-panel" open>
+      <summary>ログ</summary>
+      <div id="log" role="log" aria-live="polite"></div>
+    </details>
+    <details id="relay-panel" open>
+      <summary>リレー</summary>
+      <p id="relay-summary" role="status">未ログイン</p>
+      <button id="nostr-refresh" type="button" class="choice" hidden>履歴を再取得</button>
+      <ul id="relay-status" aria-label="リレー通信状態"></ul>
+    </details>
   </main>
   <script type="module" src="./JS/main.js"></script>
 </body>

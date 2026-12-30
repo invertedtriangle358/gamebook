@@ -282,10 +282,41 @@ test("four-panel responsive layout and ordinary public note with safe retry", as
     assert.equal(new Set(sent.map(e => e.id)).size, 1);
     assert.ok(sent.every(e => e.kind === 1 && e.pubkey === pubkey && e.content === content && e.tags.length === 0));
     await page.setViewportSize({ width: 360, height: 740 });
+    await page.waitForFunction(() => !document.getElementById("log-panel").open && !document.getElementById("relay-panel").open);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    const mobile = await page.evaluate(() => {
+      const r = id => document.getElementById(id).getBoundingClientRect();
+      return {gameBottom:r("game").bottom, postTop:r("post-panel").top,
+        postBottom:r("post-panel").bottom, logTop:r("log-panel").top,
+        relayTop:r("relay-panel").top, relayBottom:r("relay-panel").bottom,
+        viewport:innerHeight};
+    });
+    assert.ok(mobile.gameBottom <= mobile.postTop);
+    assert.ok(mobile.postBottom <= mobile.logTop);
+    assert.equal(mobile.logTop, mobile.relayTop);
+    assert.ok(mobile.relayBottom <= mobile.viewport + 4);
     assert.equal(await page.evaluate(() => {
-      const ids = ["game","post-panel","relay-panel","log-panel"];
-      return ids.every((id,i) => !i || document.getElementById(id).offsetTop > document.getElementById(ids[i-1]).offsetTop);
-    }),true);
+      const panel = document.getElementById("post-panel");
+      const input = document.getElementById("post-text");
+      const panelStyle = getComputedStyle(panel);
+      const innerWidth = panel.clientWidth - parseFloat(panelStyle.paddingLeft) - parseFloat(panelStyle.paddingRight);
+      const edged = id => {
+        const style = getComputedStyle(document.getElementById(id));
+        return style.borderLeftColor === "rgb(0, 255, 0)" && parseFloat(style.borderLeftWidth) >= 2;
+      };
+      return Math.abs(input.getBoundingClientRect().width - innerWidth) <= 1 &&
+        ["relay-panel", "post-panel", "post-text"].every(edged);
+    }), true);
+    assert.equal(await page.locator("#game").getByText(/relay\.damus\.io/).count(), 0);
+    await page.locator("#log-panel summary").click();
+    await page.locator("#log-panel #log").getByText(/relay\.damus\.io: 成功/).first().waitFor();
+    await page.locator("#log-panel summary").click();
+    await page.locator("#relay-panel summary").click();
+    await page.locator("#relay-status").getByText("relay.damus.io", { exact: false }).waitFor();
+    assert.equal(await page.locator("#nostr-refresh").isVisible(), true);
+    await page.locator("#relay-panel summary").click();
+    assert.equal(await page.locator("#relay-status").isVisible(), false);
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await page.waitForFunction(() => document.getElementById("log-panel").open && document.getElementById("relay-panel").open);
   } finally { await page.close(); }
 });
