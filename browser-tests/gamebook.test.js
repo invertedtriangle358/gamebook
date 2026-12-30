@@ -203,7 +203,7 @@ test("multi-tab achievements survive independent saves and update the open list"
 
 test("four-panel responsive layout and ordinary public note with safe retry", async () => {
   const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
-  const sent = [], historyReplies = [];
+  const sent = [], historyReplies = [], firstReplies = [];
   let fail = true, signatures = 0;
   try {
     await page.exposeFunction("testPublicKey", () => pubkey);
@@ -219,10 +219,18 @@ test("four-panel responsive layout and ordinary public note with safe retry", as
       }
       if (event[0] === "EVENT") {
         sent.push(event[1]);
-        ws.send(JSON.stringify(["OK", event[1].id, !fail, fail ? "blocked: test" : ""]));
+        if (fail) firstReplies.push(() => ws.send(JSON.stringify(["OK", event[1].id, false, "blocked: test"])));
+        else ws.send(JSON.stringify(["OK", event[1].id, true, ""]));
       }
     }));
     await page.goto(base);
+    const startButton = page.getByRole("button", { name: "ゲームスタート", exact: true });
+    await startButton.waitFor();
+    const startBox = await startButton.boundingBox();
+    const endingBox = await page.getByRole("button", { name: "エンディング一覧", exact: true }).boundingBox();
+    const postBox = await page.locator("#post-send").boundingBox();
+    assert.ok(Math.abs(startBox.width - endingBox.width) <= 1);
+    assert.ok(postBox.height / startBox.height >= .75 && postBox.height / startBox.height <= .85);
     const geometry = await page.evaluate(() => {
       const rect = id => {
         const {x,y,width,height}=document.getElementById(id).getBoundingClientRect();
@@ -275,6 +283,12 @@ test("four-panel responsive layout and ordinary public note with safe retry", as
     let dialogs = 0;
     page.on("dialog", dialog => { dialogs++; void dialog.dismiss(); });
     await send.click();
+    await page.getByRole("button", { name: "投稿中…", exact: true }).waitFor();
+    assert.equal(await send.isDisabled(), true);
+    assert.equal(await page.locator("#post-status").isVisible(), false);
+    for (let i=0;i<80 && firstReplies.length<4;i++) await new Promise(r=>setTimeout(r,25));
+    assert.equal(firstReplies.length,4);
+    for (const reply of firstReplies) reply();
     await page.getByText(/受理を確認できませんでした。本文は保持/).waitFor();
     assert.equal(await textbox.inputValue(), content);
     assert.equal(sent.length, 4);
@@ -292,7 +306,7 @@ test("four-panel responsive layout and ordinary public note with safe retry", as
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     const mobile = await page.evaluate(() => {
       const r = id => document.getElementById(id).getBoundingClientRect();
-      return {gameBottom:r("game").bottom, postTop:r("post-panel").top,
+      return {gameHeight:r("game").height, gameBottom:r("game").bottom, postTop:r("post-panel").top,
         postBottom:r("post-panel").bottom, logTop:r("log-panel").top,
         relayTop:r("relay-panel").top, relayBottom:r("relay-panel").bottom,
         viewport:innerHeight};
@@ -317,6 +331,13 @@ test("four-panel responsive layout and ordinary public note with safe retry", as
     assert.equal(await page.locator("#game").getByText(/relay\.damus\.io/).count(), 0);
     await page.locator("#log-panel summary").click();
     await page.locator("#log-panel #log").getByText(/relay\.damus\.io: 成功/).first().waitFor();
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    assert.ok(await page.evaluate(() => window.scrollY > 0));
+    assert.ok(Math.abs(await page.locator("#game").evaluate(el => el.getBoundingClientRect().height) - mobile.gameHeight) <= 1);
+    assert.equal(await page.evaluate(() => Array.from(document.styleSheets).some(sheet => {
+      try { return Array.from(sheet.cssRules).some(rule => rule.cssText.includes("svh")); }
+      catch { return false; }
+    })), true);
     await page.locator("#log-panel summary").click();
     await page.locator("#relay-panel summary").click();
     await page.locator("#relay-status").getByText("relay.damus.io", { exact: false }).waitFor();

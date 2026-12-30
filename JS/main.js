@@ -75,6 +75,7 @@ function addButton(label, action, disabled = false) {
 
 function render() {
   choicesEl.replaceChildren();
+  choicesEl.dataset.screen = screen.type;
   if (screen.type === "loading") {
     textEl.textContent = "読み込み中…";
   } else if (screen.type === "error") {
@@ -203,7 +204,7 @@ function updatePostControls() {
   postStatus.textContent = !account ? "署名可能なNostrアカウントでログインすると投稿できます。"
     : !canSign ? "閲覧専用ログインでは投稿できません。"
     : refreshing ? "リレー情報を取得中…" : !hasWriteRelay() ? "投稿先のリレーがありません。"
-    : sendingNote ? "署名・送信中…" : noteFeedback;
+    : sendingNote ? "" : noteFeedback;
   postStatus.hidden = !postStatus.textContent;
 }
 
