@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { validateScenario, loadScenario, endingIds, legacyEndingId } from "../JS/scenario.js";
-import { createEndingStore, SAVE_KEY } from "../JS/storage.js";
+import { createEndingStore, SAVE_KEY, endingKey } from "../JS/storage.js";
 import { GAME_ID, makeResultEvent, readEnding, createNostrClient } from "../JS/relay.js";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
 
@@ -52,7 +52,7 @@ test("old display-name saves migrate to stable IDs and reject unknown records", 
   const storage = memory({ endings: JSON.stringify([raw.swim.end, "unknown"]) });
   const store = createEndingStore(scenes, storage);
   assert.equal(store.has("swim"), true);
-  assert.deepEqual(JSON.parse(storage.getItem(SAVE_KEY)), ["swim"]);
+  assert.equal(storage.getItem(endingKey("swim")), "1");
   assert.equal(store.unlock("unknown"), false);
   assert.equal(store.unlock("swim"), false);
   assert.equal(store.unlock("bridge"), true);
@@ -134,4 +134,65 @@ test("publishing verifies signed fields and signature before connecting", async 
 test("the editable production scenario also validates", async () => {
   const current = JSON.parse(await readFile(new URL("../scenario.json", import.meta.url), "utf8"));
   assert.doesNotThrow(() => validateScenario(current));
+});
+
+test("v1 ID migration and independent keys preserve both concurrent tab records", () => {
+  const storage = memory({[SAVE_KEY]:JSON.stringify(["swim","unknown"])});
+  const a = createEndingStore(scenes, storage), b = createEndingStore(scenes, storage);
+  assert.equal(a.has("swim"),true);
+  assert.equal(a.unlock("bridge"),true);
+  assert.equal(b.unlock("bush"),true);
+  assert.equal(a.has("bush"),true);
+  assert.equal(b.has("bridge"),true);
+  const restored=createEndingStore(scenes,storage);
+  for(const id of ["swim","bridge","bush"]) assert.equal(restored.has(id),true);
+});
+
+test("received valid history survives a closed/partial subscription", async () => {
+  class FakeRelay {
+    async connect() {}
+    close() {}
+    subscribe(filters, options) {
+      queueMicrotask(() => {
+        options.onevent(sign(makeResultEvent(scenes.get("bridge"))));
+        options.onclose("closed");
+      });
+      return {close(){}};
+    }
+  }
+  const client=createNostrClient({urls:["ok"],loadLibrary:async()=>({Relay:FakeRelay})});
+  const result=await client.history(pubkey,scenes);
+  assert.equal(result.partial,1);
+  assert.equal(result.success,0);
+  assert.deepEqual([...result.endings],["bridge"]);
+  assert.equal(result.results[0].status,"partial");
+});
+
+test("unacknowledged publication retries the exact event without a second signature",async()=>{
+  let fail=true, signatures=0;const ids=[];
+  class FakeRelay {
+    async connect(){}
+    close(){}
+    async publish(event){ids.push(event.id);if(fail)throw Error("timed out");}
+  }
+  const library=await import("../JS/vendor/nostr.js");
+  const client=createNostrClient({urls:["relay"],loadLibrary:async()=>({...library,Relay:FakeRelay})});
+  const signer={getPublicKey:async()=>pubkey,signEvent:async event=>{signatures++;return sign(event);}};
+  const first=await client.publish(signer,pubkey,scenes.get("swim"));
+  assert.equal(first.success,0);
+  fail=false;
+  const second=await client.publish(signer,pubkey,scenes.get("swim"));
+  assert.equal(second.success,1);
+  assert.equal(signatures,1);
+  assert.equal(ids[0],ids[1]);
+});
+
+test("account switch during signing prevents publication",async()=>{
+  const library=await import("../JS/vendor/nostr.js");
+  let connections=0;
+  class FakeRelay {async connect(){connections++;} close(){}}
+  const client=createNostrClient({urls:["ok"],loadLibrary:async()=>({...library,Relay:FakeRelay})});
+  let current=true;
+  await assert.rejects(client.publish({signEvent:async event=>{current=false;return sign(event);}},pubkey,scenes.get("swim"),{isCurrent:()=>current}),/一致しません/);
+  assert.equal(connections,0);
 });

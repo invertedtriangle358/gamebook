@@ -62,7 +62,21 @@ function signedFields(event) {
   };
 }
 
+// Classify untrusted relay errors; never display the raw remote message.
+function failureReason(error) {
+  const message = String(error?.message ?? error ?? "").toLowerCase();
+  if (/timeout|timed out/.test(message)) return "タイムアウト";
+  if (/auth|required.*auth/.test(message)) return "認証が必要";
+  if (/rate.limit|too many/.test(message)) return "レート制限";
+  if (/restricted|blocked|payment|whitelist|forbidden/.test(message)) return "投稿・取得制限";
+  if (/closed|disconnect/.test(message)) return "接続終了";
+  return "通信・リレー応答エラー";
+}
+
 export function createNostrClient({ loadLibrary = () => import("./vendor/nostr.js"), urls = RELAY_URLS } = {}) {
+  // Keep signed events in memory after an unacknowledged publish. A retry
+  // must use the exact same ID, since a relay may have stored the first event.
+  const pending = new Map();
   async function withRelay(url, Relay, task) {
     const relay = new Relay(url, { enableReconnect: false, enablePing: false });
     try {
@@ -74,19 +88,20 @@ export function createNostrClient({ loadLibrary = () => import("./vendor/nostr.j
   }
 
   async function getHistory(relay, pubkey, scenes) {
-    return new Promise((resolve, reject) => {
+    return new Promise(resolve => {
       const found = new Set();
       let count = 0;
       let sub;
       let done = false;
-      const finish = error => {
+      const finish = (status, reason = "") => {
         if (done) return;
         done = true;
         clearTimeout(timer);
         sub?.close();
-        if (error) reject(error); else resolve(found);
+        resolve({ status: status === "failed" && found.size ? "partial" : status,
+          reason, endings: found, count });
       };
-      const timer = setTimeout(() => finish(new Error("History timeout")), READ_TIMEOUT);
+      const timer = setTimeout(() => finish("failed", "履歴取得タイムアウト"), READ_TIMEOUT);
       try {
         sub = relay.subscribe([{ kinds: [1], authors: [pubkey], "#t": ["novelgame"], limit: MAX_EVENTS }], {
           eoseTimeout: READ_TIMEOUT + 1000,
@@ -94,60 +109,83 @@ export function createNostrClient({ loadLibrary = () => import("./vendor/nostr.j
             if (done) return;
             const id = readEnding(event, pubkey, scenes);
             if (id) found.add(id);
-            if (++count >= MAX_EVENTS) finish();
+            if (++count >= MAX_EVENTS) finish("partial", "取得上限");
           },
-          oneose: () => finish(),
-          onclose: () => finish(new Error("Subscription closed"))
+          oneose: () => finish("success"),
+          onclose: reason => finish("failed", failureReason(reason))
         });
         if (done) sub.close();
       } catch (error) {
-        finish(error);
+        finish("failed", failureReason(error));
       }
     });
   }
 
+  async function history(pubkey, scenes) {
+    if (!isPubkey(pubkey)) throw new Error("公開鍵が不正です。");
+    const { Relay } = await loadLibrary();
+    const results = await Promise.all(urls.map(async url => {
+      try {
+        return { url, ...(await withRelay(url, Relay, relay => getHistory(relay, pubkey, scenes))) };
+      } catch (error) {
+        return { url, status: "failed", reason: "接続失敗: " + failureReason(error), endings: new Set(), count: 0 };
+      }
+    }));
+    const endings = new Set(results.flatMap(result => [...result.endings]));
+    return { pubkey, endings, results, success: results.filter(r => r.status === "success").length,
+      partial: results.filter(r => r.status === "partial").length, total: urls.length };
+  }
+
   return {
+    history,
     async connect(signer, scenes) {
       if (typeof signer?.getPublicKey !== "function" || typeof signer?.signEvent !== "function") {
         throw new Error("Nostr署名拡張が見つかりません。");
       }
       const pubkey = await deadline(signer.getPublicKey(), SIGNER_TIMEOUT);
-      if (!isPubkey(pubkey)) throw new Error("公開鍵が不正です。");
-      const { Relay } = await loadLibrary();
-      const results = await Promise.allSettled(urls.map(url =>
-        withRelay(url, Relay, relay => getHistory(relay, pubkey, scenes))
-      ));
-      const endings = new Set();
-      let success = 0;
-      for (const result of results) {
-        if (result.status === "fulfilled") {
-          success++;
-          for (const id of result.value) endings.add(id);
-        }
-      }
-      return { pubkey, endings, success, total: urls.length };
+      return history(pubkey, scenes);
     },
 
-    async publish(signer, pubkey, scene) {
+    async publish(signer, pubkey, scene, { isCurrent = () => true, signerTimeout = SIGNER_TIMEOUT } = {}) {
       if (!isPubkey(pubkey) || typeof signer?.signEvent !== "function") {
         throw new Error("Nostrに接続してください。");
       }
       const { Relay, verifyEvent } = await loadLibrary();
-      const template = makeResultEvent(scene);
-      const request = { ...template, tags: template.tags.map(tag => [...tag]) };
-      const signed = signedFields(await deadline(signer.signEvent(request), SIGNER_TIMEOUT));
-      if (signed.pubkey !== pubkey || signed.kind !== template.kind ||
-          signed.created_at !== template.created_at || signed.content !== template.content ||
-          JSON.stringify(signed.tags) !== JSON.stringify(template.tags) || !verifyEvent(signed)) {
-        throw new Error("署名結果またはアカウントが一致しません。再接続してください。");
+      const key = JSON.stringify([pubkey, scene.id]);
+      let signed = pending.get(key);
+      if (signed) {
+        // Reuse only for the same currently selected account.
+        if (typeof signer.getPublicKey !== "function" ||
+            await deadline(signer.getPublicKey(), signerTimeout) !== pubkey || !isCurrent()) {
+          throw new Error("署名結果またはアカウントが一致しません。再接続してください。");
+        }
+      } else {
+        const template = makeResultEvent(scene);
+        const request = { ...template, tags: template.tags.map(tag => [...tag]) };
+        signed = signedFields(await deadline(signer.signEvent(request), signerTimeout));
+        if (signed.pubkey !== pubkey || signed.kind !== template.kind ||
+            signed.created_at !== template.created_at || signed.content !== template.content ||
+            JSON.stringify(signed.tags) !== JSON.stringify(template.tags) || !verifyEvent(signed) || !isCurrent()) {
+          throw new Error("署名結果またはアカウントが一致しません。再接続してください。");
+        }
+        pending.set(key, signed);
       }
-      const results = await Promise.allSettled(urls.map(url =>
-        withRelay(url, Relay, relay => {
-          relay.publishTimeout = PUBLISH_TIMEOUT;
-          return deadline(relay.publish(signed), PUBLISH_TIMEOUT + 1000);
-        })
-      ));
-      return { success: results.filter(result => result.status === "fulfilled").length, total: urls.length };
+      if (!isCurrent()) throw new Error("アカウントが変更されました。");
+      const results = await Promise.all(urls.map(async url => {
+        try {
+          await withRelay(url, Relay, relay => {
+            if (!isCurrent()) throw new Error("account changed");
+            relay.publishTimeout = PUBLISH_TIMEOUT;
+            return deadline(relay.publish(signed), PUBLISH_TIMEOUT + 1000);
+          });
+          return { url, status: "success", reason: "" };
+        } catch (error) {
+          return { url, status: "failed", reason: failureReason(error) };
+        }
+      }));
+      const success = results.filter(result => result.status === "success").length;
+      if (success) pending.delete(key);
+      return { success, total: urls.length, results, eventId: signed.id };
     }
   };
 }

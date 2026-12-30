@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' wss://relay.damus.io wss://yabu.me wss://r.kojira.io wss://relay.barine.co; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' wss:; img-src 'self' data:; frame-src https://nosskey.app; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Nostrゲームブック</title>
   <link rel="stylesheet" href="novelgame.css">
 </head>
@@ -13,8 +13,11 @@
       <h1 id="game-title">Nostr GAME BOOK Vol.0 sample</h1>
       <p class="copyright">inverted.triangle358 © 2025</p>
       <div class="nostr-controls">
-        <button id="nostr-connect" type="button" class="choice" disabled>Nostrに接続</button>
-        <p id="nostr-status" role="status">未接続</p>
+        <button id="nostr-connect" type="button" class="choice" disabled>Nostrにログイン</button>
+        <p id="nostr-status" role="status">未ログイン</p>
+        <p class="nostr-note">秘密鍵の直接入力より、拡張機能・外部署名を推奨します。</p>
+        <button id="nostr-refresh" type="button" class="choice" hidden>履歴を再取得</button>
+        <ul id="relay-status" aria-label="リレー通信結果" hidden></ul>
       </div>
       <div id="text" aria-live="polite">読み込み中…</div>
       <div id="choices"></div>
