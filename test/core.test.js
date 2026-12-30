@@ -196,3 +196,17 @@ test("account switch during signing prevents publication",async()=>{
   await assert.rejects(client.publish({signEvent:async event=>{current=false;return sign(event);}},pubkey,scenes.get("swim"),{isCurrent:()=>current}),/一致しません/);
   assert.equal(connections,0);
 });
+
+test("plain notes have no game tags; changed content and invalid text cannot be sent", async () => {
+  const { makeNoteEvent, MAX_NOTE_LENGTH } = await import("../JS/relay.js");
+  assert.throws(() => makeNoteEvent("   "));
+  assert.throws(() => makeNoteEvent("a".repeat(MAX_NOTE_LENGTH + 1)));
+  assert.deepEqual(makeNoteEvent("hello", 123000), { kind: 1, created_at: 123, tags: [], content: "hello" });
+  let connections = 0;
+  class FakeRelay { async connect() { connections++; } close() {} }
+  const library = await import("../JS/vendor/nostr.js");
+  const client = createNostrClient({ urls: ["ok"], loadLibrary: async () => ({ ...library, Relay: FakeRelay }) });
+  await assert.rejects(client.publishNote({ signEvent: async event => sign({ ...event, content: "changed" }) }, pubkey, "hello"), /一致しません/);
+  assert.equal(connections, 0);
+  assert.equal(readEnding(sign(makeNoteEvent("hello")), pubkey, scenes), undefined);
+});

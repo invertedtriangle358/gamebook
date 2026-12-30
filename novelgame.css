@@ -12,15 +12,15 @@ body {
 
 #container {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
-  grid-template-areas: "log game";
-  gap: 20px;
-  max-width: 1200px;
-  margin: 20px auto;
-  padding: 0 16px;
+  grid-template-columns: minmax(190px, 24%) minmax(0, 1fr);
+  grid-template-areas: "log game"
+                       "relay post";
+  gap: 14px;
+  margin: 14px auto;
+  padding: 0 14px;
 }
 
-#game, #log-panel {
+#game, #log-panel, #relay-panel, #post-panel {
   min-width: 0;
   background: #111;
   border: 2px solid #0f0;
@@ -33,7 +33,7 @@ body {
 #game { grid-area: game; }
 #log-panel { grid-area: log; }
 #game h1 { margin: 0; font-size: 1.4rem; }
-#log-panel h2 { margin: 0 0 8px; font-size: 1rem; }
+#log-panel h2, #relay-panel h2, #post-panel h2 { margin: 0 0 8px; font-size: 1rem; }
 .copyright, #nostr-status { font-size: .85rem; }
 .nostr-controls { border-bottom: 1px solid #285e28; padding-bottom: 8px; }
 #log { max-height: 440px; overflow-y: auto; font-size: .85em; }
@@ -60,12 +60,85 @@ body {
 .choice:disabled { opacity: .55; cursor: not-allowed; }
 
 @media (max-width: 680px) {
-  #container { grid-template-columns: minmax(0, 1fr); grid-template-areas: "game" "log"; gap: 12px; margin: 12px auto; padding: 0 12px; }
+  #container { grid-template-columns: minmax(0, 1fr); grid-template-areas: "game" "post" "relay" "log"; gap: 12px; margin: 12px auto; padding: 0 12px; }
   #log { max-height: 220px; }
   #choices .choice { width: 100%; }
 }
 
-#relay-status { padding-left: 1.4em; font-size: .85rem; }
-#relay-status li { margin: 3px 0; }
+#relay-panel { grid-area: relay; }
+#post-panel { grid-area: post; }
+#relay-summary, #post-status, #post-count { font-size: .85rem; }
+#relay-status { list-style: none; padding: 0; margin: 0; font-size: .85rem; }
+#relay-status li { padding: 6px 0; border-top: 1px solid #285e28; }
+#relay-status li span { display: block; color: #bbb; }
+#relay-status li[data-phase="connected"] span { color: #0f0; }
+#relay-status li[data-result="failed"] span { color: #ff9b9b; }
+#relay-status li[data-result="partial"] span { color: #ffd480; }
+#post-text {
+  display: block;
+  width: 100%;
+  min-height: 104px;
+  resize: vertical;
+  background: #080808;
+  color: #0f0;
+  border: 1px solid #285e28;
+  border-radius: 6px;
+  font: inherit;
+  padding: 10px;
+  margin: 5px 0 10px;
+}
+#post-text::placeholder { color: #a1a1a1; }
+#post-text:focus-visible { outline: 2px solid #0f0; outline-offset: 2px; }
+#post-text:disabled { opacity: .65; }
+.post-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+#post-status { margin-bottom: 0; }
+
 
 .nostr-note { font-size: 0.85rem; color: #bbb; }
+
+/* Desktop: use the viewport instead of sizing both rows to their content.
+   Leave enough room for controls on short screens; panels scroll internally. */
+@media (min-width: 681px) {
+  #container {
+    height: calc(100dvh - 28px);
+    min-height: 520px;
+    grid-template-rows: minmax(0, 7fr) minmax(200px, 3fr);
+    row-gap: 0;
+  }
+  #game, #log-panel, #relay-panel, #post-panel { min-height: 0; }
+  #game, #relay-panel, #post-panel { overflow-y: auto; }
+  #game { margin-bottom: 10px; }
+  #log-panel {
+    display: flex;
+    flex-direction: column;
+    border-bottom: 0;
+    border-radius: 8px 8px 0 0;
+  }
+  #log { flex: 1; min-height: 0; max-height: none; }
+  #relay-panel {
+    border-radius: 0 0 8px 8px;
+    padding: 10px 12px;
+  }
+  #relay-summary { margin: 0 0 6px; }
+  #relay-status li {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0 8px;
+    padding: 3px 0;
+  }
+  #post-panel {
+    display: flex;
+    flex-direction: column;
+    padding: 10px 16px;
+  }
+  #post-panel h2 { margin-bottom: 4px; }
+  #post-text {
+    flex: 1 1 0;
+    min-height: 40px;
+    resize: none;
+    margin: 4px 0 8px;
+  }
+  #post-panel > :not(#post-text) { flex-shrink: 0; }
+  #post-status { margin-top: 4px; }
+}
