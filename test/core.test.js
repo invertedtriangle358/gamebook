@@ -259,3 +259,47 @@ test("relay discovery selects the latest signed list, preserves partial results 
   absent=true;
   assert.equal((await client.fetchRelayList(pubkey)).source,"default");
 });
+
+test("persistent relay session shares a connection and cancels backoff on close", async () => {
+  const { createRelaySession } = await import("../JS/relay.js");
+  const instances=[], phases=[];
+  class FakeRelay {
+    constructor(){instances.push(this);this.connected=false;}
+    async connect(){this.connected=true;}
+    close(){this.connected=false;}
+    drop(){this.connected=false;this.onclose?.();}
+  }
+  const session=createRelaySession(["selected"],{retryBase:15,onProgress:(_,phase)=>phases.push(phase)});
+  try {
+    const [a,b]=await Promise.all([
+      session.run("selected",FakeRelay,relay=>relay),
+      session.run("selected",FakeRelay,relay=>relay)
+    ]);
+    assert.equal(a,b);
+    assert.equal(instances.length,1);
+    assert.equal(a.connected,true);
+    await assert.rejects(session.run("other",FakeRelay,()=>{}),/not selected/);
+    a.drop();
+    assert.equal(phases.at(-1),"reconnecting");
+    session.close();
+    await new Promise(resolve=>setTimeout(resolve,40));
+    assert.equal(instances.length,1);
+    assert.equal(a.connected,false);
+    await assert.rejects(session.run("selected",FakeRelay,()=>{}),/closed/);
+  } finally { session.close(); }
+});
+
+test("closing relay session during connection prevents task execution", async () => {
+  const { createRelaySession } = await import("../JS/relay.js");
+  let calls = 0;
+  class FakeRelay {
+    async connect({abort}) { await new Promise((_,reject)=>abort.addEventListener("abort",()=>reject(Error("aborted")),{once:true})); }
+    close(){}
+  }
+  const session=createRelaySession(["selected"],{retryBase:10});
+  const pending=session.run("selected",FakeRelay,()=>calls++);
+  await Promise.resolve();
+  session.close();
+  await assert.rejects(pending);
+  assert.equal(calls,0);
+});

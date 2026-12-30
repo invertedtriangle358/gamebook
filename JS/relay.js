@@ -125,6 +125,98 @@ function failureReason(error) {
   return "通信・リレー応答エラー";
 }
 
+// One session owns the account's selected sockets. Discovery still uses
+// short-lived connections; history and publishing share these sockets.
+export function createRelaySession(targetUrls, { onProgress, retryBase = 3000 } = {}) {
+  const entries = new Map(targetUrls.map(url => [url, { url, attempts: 0 }]));
+  let active = true;
+  function report(entry, phase) {
+    if (active) onProgress?.(entry.url, phase);
+  }
+  function clearRetry(entry) {
+    clearTimeout(entry.timer);
+    entry.timer = undefined;
+  }
+  function retire(entry, relay) {
+    if (entry.relay !== relay) return;
+    entry.relay = undefined;
+    entry.promise = undefined;
+    entry.ready = false;
+    entry.abort?.abort();
+    entry.abort = undefined;
+    relay.onclose = null;
+    relay.close();
+  }
+  function retry(entry, Relay) {
+    if (!active || entry.timer) return;
+    report(entry, "reconnecting");
+    const ms = Math.min(60000, retryBase * 2 ** Math.min(entry.attempts++, 5));
+    entry.timer = setTimeout(() => {
+      entry.timer = undefined;
+      if (active) void ensure(entry, Relay).catch(() => {});
+    }, ms);
+  }
+  async function ensure(entry, Relay) {
+    if (!active) throw new Error("relay session closed");
+    if (entry.ready && entry.relay?.connected !== false) return entry.relay;
+    if (entry.promise) return entry.promise;
+    clearRetry(entry);
+    if (entry.relay) retire(entry, entry.relay);
+    const relay = new Relay(entry.url, { enableReconnect: false, enablePing: false });
+    const abort = new AbortController();
+    entry.relay = relay;
+    relay.onnotice = () => {};
+    entry.abort = abort;
+    report(entry, "connecting");
+    relay.onclose = () => {
+      if (entry.relay !== relay) return;
+      retire(entry, relay);
+      retry(entry, Relay);
+    };
+    const promise = (async () => {
+      try {
+        await Promise.resolve().then(() => {
+          if (!active || entry.relay !== relay) throw new Error("relay session closed");
+          return relay.connect({ timeout: CONNECT_TIMEOUT, abort: abort.signal });
+        });
+        if (!active || entry.relay !== relay) throw new Error("relay session closed");
+        entry.ready = true;
+        entry.attempts = 0;
+        report(entry, "connected");
+        return relay;
+      } catch (error) {
+        if (entry.relay === relay) {
+          retire(entry, relay);
+          retry(entry, Relay);
+        }
+        throw error;
+      } finally {
+        if (entry.relay === relay) entry.promise = undefined;
+      }
+    })();
+    entry.promise = promise;
+    return promise;
+  }
+  return {
+    async run(url, Relay, task) {
+      const entry = entries.get(url);
+      if (!active || !entry) throw new Error("relay session closed or relay not selected");
+      const relay = await ensure(entry, Relay);
+      if (!active || entry.relay !== relay) throw new Error("relay session closed");
+      return task(relay);
+    },
+    close() {
+      if (!active) return;
+      active = false;
+      for (const entry of entries.values()) {
+        clearRetry(entry);
+        if (entry.relay) retire(entry, entry.relay);
+      }
+      entries.clear();
+    }
+  };
+}
+
 export function createNostrClient({ loadLibrary = () => import("./vendor/nostr.js"), urls = RELAY_URLS, discoveryUrls = urls === RELAY_URLS ? DISCOVERY_URLS : urls } = {}) {
   // Keep signed events in memory after an unacknowledged publish. A retry
   // must use the exact same ID, since a relay may have stored the first event.
@@ -214,12 +306,12 @@ export function createNostrClient({ loadLibrary = () => import("./vendor/nostr.j
     });
   }
 
-  async function history(pubkey, scenes, { onProgress, targetUrls = urls } = {}) {
+  async function history(pubkey, scenes, { onProgress, targetUrls = urls, session } = {}) {
     if (!isPubkey(pubkey)) throw new Error("公開鍵が不正です。");
     const { Relay } = await loadLibrary();
     const results = await Promise.all(targetUrls.map(async url => {
       try {
-        return { url, ...(await withRelay(url, Relay, relay => getHistory(relay, pubkey, scenes), onProgress)) };
+        return { url, ...(await (session ? session.run(url, Relay, relay => getHistory(relay, pubkey, scenes)) : withRelay(url, Relay, relay => getHistory(relay, pubkey, scenes), onProgress))) };
       } catch (error) {
         return { url, status: "failed", reason: "接続失敗: " + failureReason(error), endings: new Set(), count: 0 };
       }
@@ -230,7 +322,7 @@ export function createNostrClient({ loadLibrary = () => import("./vendor/nostr.j
   }
 
   async function publishTemplate(signer, pubkey, template, key, isNote,
-      { isCurrent = () => true, signerTimeout = SIGNER_TIMEOUT, onProgress, targetUrls = urls } = {}) {
+      { isCurrent = () => true, signerTimeout = SIGNER_TIMEOUT, onProgress, targetUrls = urls, session } = {}) {
     if (!isPubkey(pubkey) || typeof signer?.signEvent !== "function") {
       throw new Error("Nostrに接続してください。");
     }
@@ -257,11 +349,12 @@ export function createNostrClient({ loadLibrary = () => import("./vendor/nostr.j
     if (!isCurrent()) throw new Error("アカウントが変更されました。");
     const results = await Promise.all(targetUrls.map(async url => {
       try {
-        await withRelay(url, Relay, relay => {
+        const task = relay => {
           if (!isCurrent()) throw new Error("account changed");
           relay.publishTimeout = PUBLISH_TIMEOUT;
           return deadline(relay.publish(signed), PUBLISH_TIMEOUT + 1000);
-        }, onProgress);
+        };
+        await (session ? session.run(url, Relay, task) : withRelay(url, Relay, task, onProgress));
         return { url, status: "success", reason: "" };
       } catch (error) {
         return { url, status: "failed", reason: failureReason(error) };

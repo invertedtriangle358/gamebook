@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' wss:; img-src 'self' data:; frame-src https://nosskey.app; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Nostrゲームブック</title>
-  <link rel="stylesheet" href="novelgame.css?v=5">
+  <link rel="stylesheet" href="novelgame.css?v=6">
 </head>
 <body>
   <main id="container">
@@ -21,14 +21,13 @@
       <div id="choices"></div>
       <noscript>ゲームを遊ぶにはJavaScriptを有効にしてください。</noscript>
     </section>
-    <section id="post-panel" aria-labelledby="post-title">
-      <h2 id="post-title">Nostr投稿</h2>
+    <section id="post-panel" aria-label="Nostr投稿欄">
       <div id="post-editor">
         <textarea id="post-text" rows="4" maxlength="4096" aria-label="投稿本文" aria-describedby="post-notice" placeholder="本文を入力..." disabled></textarea>
         <span id="post-count">0 / 4096</span>
       </div>
       <div class="post-actions">
-        <button id="post-send" type="button" class="choice" disabled>投稿する</button>
+        <button id="post-send" type="button" class="choice" disabled>Nostrに投稿する</button>
       </div>
       <p id="post-notice">投稿はリレーに送信され、外部に公開されます。</p>
       <p id="post-status" role="status">署名可能なNostrアカウントでログインすると投稿できます。</p>
@@ -44,6 +43,6 @@
       <ul id="relay-status" aria-label="リレー通信状態"></ul>
     </details>
   </main>
-  <script type="module" src="./JS/main.js"></script>
+  <script type="module" src="./JS/main.js?v=6"></script>
 </body>
 </html>

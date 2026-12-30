@@ -33,7 +33,7 @@ body {
 #game { grid-area: game; }
 #log-panel { grid-area: log; }
 #game h1 { margin: 0; font-size: 1.4rem; }
-#log-panel summary, #relay-panel summary, #post-panel h2 { margin: 0 0 8px; font-size: 1rem; font-weight: bold; }
+#log-panel summary, #relay-panel summary { margin: 0 0 8px; font-size: 1rem; font-weight: bold; }
 #log-panel summary, #relay-panel summary { cursor: pointer; }
 #log-panel summary:focus-visible, #relay-panel summary:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 #nostr-refresh { min-height: 40px; padding: 6px 10px; margin: 0 0 6px; }
@@ -70,6 +70,7 @@ body {
 #relay-status li { padding: 6px 0; border-top: 1px solid #285e28; }
 #relay-status li span { display: block; color: #bbb; }
 #relay-status li[data-phase="connected"] span { color: #0f0; }
+#relay-status li[data-phase="reconnecting"] span { color: #ffd480; }
 #relay-status li[data-result="failed"] span { color: #ff9b9b; }
 #relay-status li[data-result="partial"] span { color: #ffd480; }
 #post-editor {
@@ -119,7 +120,8 @@ body {
   #container {
     height: calc(100dvh - 28px);
     min-height: 520px;
-    grid-template-rows: minmax(0, 7fr) minmax(200px, 3fr);
+    grid-template-areas: "log game" "relay game" "relay post";
+    grid-template-rows: minmax(0, 4fr) minmax(0, 3fr) minmax(180px, 3fr);
     row-gap: 0;
   }
   #game, #log-panel, #relay-panel, #post-panel { min-height: 0; }
@@ -127,12 +129,10 @@ body {
   #game { margin-bottom: 10px; }
   #log-panel {
     overflow-y: auto;
-    border-bottom: 0;
-    border-radius: 8px 8px 0 0;
+    margin-bottom: 10px;
   }
   #log { max-height: none; }
   #relay-panel {
-    border-radius: 0 0 8px 8px;
     padding: 10px 12px;
   }
   #relay-summary { margin: 0 0 6px; }
@@ -148,7 +148,6 @@ body {
     flex-direction: column;
     padding: 10px 16px;
   }
-  #post-panel h2 { margin-bottom: 4px; }
   #post-editor { flex: 1 1 0; min-height: 55px; }
   #post-text { flex: 1 1 0; min-height: 32px; }
   #post-panel > :not(#post-editor) { flex-shrink: 0; }
@@ -176,7 +175,6 @@ body {
   #choices .choice { width: 100%; }
   #game .choice, #post-send { padding: 8px 12px; min-height: 44px; }
   #post-panel { display: flex; flex-direction: column; }
-  #post-panel h2 { margin: 0 0 2px; }
   #post-editor { flex: 1 1 0; min-height: 52px; margin: 3px 0 6px; }
   #post-text { flex: 1 1 0; min-height: 28px; padding: 4px 8px; font-size: 16px; }
   #post-count { font-size: .75rem; line-height: 1.2; }
