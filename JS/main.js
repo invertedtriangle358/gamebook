@@ -1,6 +1,7 @@
 import { loadScenario } from "./scenario.js";
-import { createEndingStore } from "./storage.js";
+import { createEndingStore, ENDING_KEY_PREFIX } from "./storage.js";
 import { createNostrClient } from "./relay.js";
+import { createLogin, safeAuthError } from "./auth.js";
 import { log } from "./logger.js";
 
 const textEl = document.getElementById("text");
@@ -8,13 +9,20 @@ const choicesEl = document.getElementById("choices");
 const logEl = document.getElementById("log");
 const nostrButton = document.getElementById("nostr-connect");
 const nostrStatus = document.getElementById("nostr-status");
+const refreshButton = document.getElementById("nostr-refresh");
+const relayStatus = document.getElementById("relay-status");
 const writeLog = msg => log(msg, logEl);
 const nostr = createNostrClient();
 
-let scenes, store, account;
+let scenes, store, login, account, method;
+let canSign = false;
 let remoteEndings = new Set();
-let connecting = false;
+let loginBusy = false;
+let refreshing = false;
 let sending = false;
+let generation = 0;
+let communication = "未取得";
+let relayResults = [];
 let screen = { type: "loading" };
 
 function addButton(label, action, disabled = false) {
@@ -44,7 +52,9 @@ function render() {
     for (const scene of scenes.values()) {
       if (!scene.end) continue;
       const row = document.createElement("div");
-      row.textContent = store.has(scene.id) || remoteEndings.has(scene.id) ? `✅ ${scene.end}` : "❌ ???";
+      const local = store.has(scene.id);
+      const remote = remoteEndings.has(scene.id);
+      row.textContent = local || remote ? `✅ ${scene.end}（${local && remote ? "端末・Nostr" : local ? "端末" : "Nostr"}）` : "❌ ???";
       choicesEl.append(row);
     }
     addButton("タイトルに戻る", showTitle);
@@ -54,10 +64,10 @@ function render() {
     if (scene.end) {
       const published = remoteEndings.has(scene.id);
       addButton(published ? "送信済み" : sending ? "送信中…" : "結果を公開投稿する",
-        () => publishResult(scene), !account || connecting || sending || published);
-      if (!account) {
+        () => publishResult(scene), !account || !canSign || loginBusy || refreshing || sending || published);
+      if (!account || !canSign) {
         const note = document.createElement("p");
-        note.textContent = "Nostrに接続すると結果を共有できます。クリア記録はこの端末に保存されます。";
+        note.textContent = account ? "見るだけのログインでは投稿できません。" : "Nostrにログインすると結果を共有できます。クリア記録はこの端末に保存されます。";
         choicesEl.append(note);
       }
       addButton("タイトルに戻る", showTitle);
@@ -69,9 +79,19 @@ function render() {
 }
 
 function updateNostrControls() {
-  nostrButton.disabled = !scenes || connecting || sending;
-  nostrButton.textContent = connecting ? "接続中…" : account ? "Nostrから切断" : "Nostrに接続";
-  nostrStatus.textContent = account ? "接続済み（結果投稿は公開）" : "未接続（ゲームはそのまま遊べます）";
+  nostrButton.disabled = !scenes || loginBusy || sending;
+  nostrButton.textContent = loginBusy ? "ログイン画面…" : account ? "Nostrアカウント管理" : "Nostrにログイン";
+  nostrStatus.textContent = account ? `ログイン済み（${canSign ? method : "閲覧のみ"}） / リレー: ${communication}` : "未ログイン（ゲームはそのまま遊べます）";
+  refreshButton.hidden = !account;
+  refreshButton.disabled = refreshing || sending || loginBusy;
+  relayStatus.hidden = !account || !relayResults.length;
+  relayStatus.replaceChildren();
+  for (const result of relayResults) {
+    const item = document.createElement("li");
+    const label = result.status === "success" ? "成功" : result.status === "partial" ? "部分取得" : "失敗";
+    item.textContent = `${new URL(result.url).host}: ${label}${result.reason ? "（" + result.reason + "）" : ""}`;
+    relayStatus.append(item);
+  }
 }
 
 function navigate(next) {
@@ -79,9 +99,7 @@ function navigate(next) {
   render();
 }
 
-function showTitle() {
-  navigate({ type: "title" });
-}
+function showTitle() { navigate({ type: "title" }); }
 
 function showScene(id) {
   const scene = scenes.get(id);
@@ -94,43 +112,87 @@ function showScene(id) {
   navigate({ type: "scene", id });
 }
 
-async function toggleNostr() {
-  if (!scenes || connecting || sending) return;
-  if (account) {
-    account = undefined;
-    remoteEndings.clear();
-    writeLog("Nostrとの連携を解除しました。");
-    render();
-    return;
-  }
-  connecting = true;
+async function refreshHistory() {
+  if (!account || refreshing) return;
+  const identity = account, token = generation;
+  refreshing = true;
+  communication = "履歴取得中";
+  relayResults = [];
   render();
   try {
-    const result = await nostr.connect(window.nostr, scenes);
-    account = result.pubkey;
-    remoteEndings = result.endings;
-    writeLog(`履歴読込: ${result.success}/${result.total} リレー、${result.endings.size} 件`);
-    if (!result.success) writeLog("履歴は取得できませんでした。ゲームは続けられます。");
-  } catch (error) {
-    writeLog(`Nostr接続失敗: ${error?.message ?? String(error)}`);
+    const result = await nostr.history(identity, scenes);
+    if (token !== generation) return;
+    // Retain valid records already read, including partial responses.
+    for (const ending of result.endings) remoteEndings.add(ending);
+    relayResults = result.results;
+    communication = `履歴 ${result.success}/${result.total} 完了・${result.partial} 部分取得`;
+    writeLog(`履歴読込: ${communication}、${result.endings.size} 件`);
+    if (!result.success && !result.partial) writeLog("リレーから履歴を取得できませんでした。ゲームは続けられます。");
+  } catch {
+    if (token === generation) {
+      communication = "取得失敗";
+      writeLog("履歴取得に失敗しました。再取得できます。");
+    }
   } finally {
-    connecting = false;
+    if (token === generation) { refreshing = false; render(); }
+  }
+}
+
+function sessionChanged(session) {
+  const identity = session.isAuthenticated ? session.pubkey : undefined;
+  const changed = account !== identity || method !== session.method || canSign !== session.canSign;
+  if (!changed) return;
+  generation++;
+  account = identity;
+  method = session.method;
+  canSign = !!identity && session.canSign;
+  remoteEndings = new Set();
+  refreshing = false;
+  relayResults = [];
+  communication = "未取得";
+  render();
+  if (account) void refreshHistory();
+}
+
+async function openLogin() {
+  if (!scenes || loginBusy || sending) return;
+  if (!window.isSecureContext) { writeLog("NostrログインにはHTTPSまたはlocalhostが必要です。"); return; }
+  loginBusy = true;
+  render();
+  try {
+    if (!login) {
+      login = await createLogin();
+      login.session.subscribe(sessionChanged);
+    }
+    if (account) await login.openAccount();
+    else await login.open();
+  } catch (error) {
+    writeLog("Nostrログイン失敗: " + safeAuthError(error));
+  } finally {
+    loginBusy = false;
     render();
   }
 }
 
 async function publishResult(scene) {
-  if (!account || sending || connecting || remoteEndings.has(scene.id)) return;
+  if (!account || !canSign || sending || refreshing || loginBusy || remoteEndings.has(scene.id)) return;
   if (!window.confirm(`「${scene.end}」をNostrの公開投稿として送信しますか？`)) return;
+  const identity = account, token = generation;
   sending = true;
   render();
   try {
-    const result = await nostr.publish(window.nostr, account, scene);
+    const result = await nostr.publish(login, identity, scene, {
+      isCurrent: () => token === generation && account === identity && canSign,
+      signerTimeout: method === "nip46" ? 300000 : 90000
+    });
+    if (token !== generation) return;
     if (result.success > 0) remoteEndings.add(scene.id);
-    writeLog(`結果送信: ${result.success}/${result.total} リレー`);
-    if (!result.success) writeLog("送信に失敗しました。ローカルのクリア記録は保持されています。");
+    relayResults = result.results;
+    communication = `投稿受理 ${result.success}/${result.total}`;
+    writeLog(`結果送信: ${communication}`);
+    if (!result.success) writeLog("受理を確認できませんでした。同じイベントで再試行できます。端末の記録は保持されています。");
   } catch (error) {
-    writeLog(`署名・送信失敗: ${error?.message ?? String(error)}`);
+    if (token === generation) writeLog("署名・送信失敗: " + safeAuthError(error));
   } finally {
     sending = false;
     render();
@@ -153,5 +215,9 @@ async function initialize() {
   }
 }
 
-nostrButton.addEventListener("click", toggleNostr);
+window.addEventListener("storage", event => {
+  if (event.key?.startsWith(ENDING_KEY_PREFIX) && screen.type === "endings") render();
+});
+nostrButton.addEventListener("click", openLogin);
+refreshButton.addEventListener("click", refreshHistory);
 initialize();

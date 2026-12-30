@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { chromium } from "playwright";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
+import { nip19 } from "nostr-tools";
 import { GAME_ID } from "../JS/relay.js";
 
 const root = resolve(import.meta.dirname, "..");
@@ -108,8 +109,10 @@ test("explicit Nostr connect, signed history, public-confirmation and publish th
     await page.goto(base);
     await page.getByRole("button", { name: "ゲームスタート" }).waitFor();
     assert.equal(requested.length, 0);
-    await click(page, "Nostrに接続");
-    await page.getByRole("button", { name: "Nostrから切断" }).waitFor();
+    await click(page, "Nostrにログイン");
+    await click(page, "ブラウザー拡張機能");
+    await page.getByRole("button", { name: "Nostrアカウント管理" }).waitFor();
+    await page.getByText(/履歴 4\/4 完了/).first().waitFor();
     assert.equal(requested.length, 4);
     await click(page, "エンディング一覧");
     assert.match(await page.locator("#choices").textContent(), /✅.*橋渡りエンド/);
@@ -128,4 +131,76 @@ test("explicit Nostr connect, signed history, public-confirmation and publish th
     assert.ok(published.every(event => event.pubkey === pubkey && event.tags.some(tag => tag[0] === "ending" && tag[1] === "swim")));
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
+});
+
+test("Keytten nsec login without persistence, signing and public-key-only login", async () => {
+  for (const readOnly of [false, true]) {
+    const page = await browser.newPage();
+    const published = [], errors = [];
+    page.setDefaultTimeout(8000);
+    try {
+      page.on("pageerror", error => errors.push(error.message));
+      await page.routeWebSocket(/wss:\/\//, ws => ws.onMessage(message => {
+        const event = JSON.parse(message);
+        if (event[0] === "REQ") ws.send(JSON.stringify(["EOSE", event[1]]));
+        if (event[0] === "EVENT") {
+          published.push(event[1]);
+          ws.send(JSON.stringify(["OK", event[1].id, true, ""]));
+        }
+      }));
+      await page.goto(base);
+      await click(page, "Nostrにログイン");
+      const dialog = page.getByRole("dialog");
+      for (const name of ["秘密鍵（nsec / ncryptsec）", "見るだけ（npub）"]) {
+        await dialog.getByRole("button", { name, exact: true }).waitFor();
+      }
+      if (readOnly) {
+        await click(page, "見るだけ（npub）");
+        await dialog.getByRole("textbox", { name: "公開鍵（npub）" }).fill(nip19.npubEncode(pubkey));
+        await click(page, "見るだけでログイン");
+      } else {
+        await click(page, "秘密鍵（nsec / ncryptsec）");
+        await dialog.getByRole("textbox", { name: "秘密鍵" }).fill(nip19.nsecEncode(secret));
+        await dialog.getByRole("radio", { name: "保存しない" }).check();
+        assert.equal(await dialog.getByRole("radio", { name: /平文/ }).count(), 0);
+        await click(page, "ログイン");
+      }
+      await page.getByText(/履歴 4\/4 完了/).first().waitFor();
+      await click(page, "ゲームスタート");
+      await click(page, "左の道");
+      await click(page, "泳いで渡る");
+      const button = page.getByRole("button", { name: "結果を公開投稿する" });
+      assert.equal(await button.isDisabled(), readOnly);
+      if (!readOnly) {
+        page.once("dialog", d => d.accept());
+        await button.click();
+        await page.getByRole("button", { name: "送信済み" }).waitFor();
+        assert.equal(published.length, 4);
+        assert.ok(published.every(e => e.pubkey === pubkey));
+      }
+      const storageAndLog = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage, document.querySelector("#log").textContent]));
+      assert.equal(storageAndLog.includes(nip19.nsecEncode(secret)), false);
+      assert.equal(storageAndLog.includes(Buffer.from(secret).toString("hex")), false);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  }
+});
+
+test("multi-tab achievements survive independent saves and update the open list", async () => {
+  const context = await browser.newContext();
+  try {
+    const a = await context.newPage(), b = await context.newPage(), list = await context.newPage();
+    await Promise.all([a.goto(base), b.goto(base), list.goto(base)]);
+    await click(list, "エンディング一覧");
+    for (const page of [a, b]) {
+      await click(page, "ゲームスタート");
+      await click(page, "左の道");
+    }
+    await Promise.all([click(a, "橋を探す"), click(b, "泳いで渡る")]);
+    await list.locator("#choices").getByText(/橋渡りエンド/).waitFor();
+    await list.locator("#choices").getByText(/水死エンド/).waitFor();
+    await list.reload();
+    await click(list, "エンディング一覧");
+    assert.equal(await list.locator("#choices").getByText(/✅/).count(), 2);
+  } finally { await context.close(); }
 });

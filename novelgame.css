@@ -64,3 +64,8 @@ body {
   #log { max-height: 220px; }
   #choices .choice { width: 100%; }
 }
+
+#relay-status { padding-left: 1.4em; font-size: .85rem; }
+#relay-status li { margin: 3px 0; }
+
+.nostr-note { font-size: 0.85rem; color: #bbb; }

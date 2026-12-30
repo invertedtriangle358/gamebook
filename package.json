@@ -10,6 +10,7 @@
     "test:browser": "node --test browser-tests/*.test.js"
   },
   "dependencies": {
+    "keytten": "0.6.0",
     "nostr-tools": "2.27.0"
   },
   "devDependencies": {
