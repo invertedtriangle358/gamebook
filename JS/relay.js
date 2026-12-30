@@ -1,13 +1,14 @@
 import { legacyEndingId } from "./scenario.js";
 
 export const GAME_ID = "invertedtriangle358/gamebook/vol0";
-export const RELAY_URLS = Object.freeze([
+// Bootstrap endpoints are used only to discover signed NIP-65 lists.
+export const DISCOVERY_URLS = Object.freeze([
   "wss://relay.damus.io",
   "wss://yabu.me",
   "wss://r.kojira.io",
-  "wss://relay.barine.co"
+  "wss://relay.barine.co",
+  "wss://purplepag.es"
 ]);
-export const DISCOVERY_URLS = Object.freeze([...RELAY_URLS, "wss://purplepag.es"]);
 export const MAX_USER_RELAYS = 16;
 const CONNECT_TIMEOUT = 5000;
 const READ_TIMEOUT = 5000;
@@ -53,10 +54,6 @@ export function readRelayList(event, pubkey, verifyEvent) {
 
 function newerList(a, b) {
   return a && (!b || a.createdAt > b.createdAt || (a.createdAt === b.createdAt && a.id < b.id));
-}
-
-export function defaultRelayList(urls = RELAY_URLS) {
-  return urls.map(url => ({ url, read: true, write: true }));
 }
 
 function deadline(promise, ms) {
@@ -217,7 +214,7 @@ export function createRelaySession(targetUrls, { onProgress, retryBase = 3000 } 
   };
 }
 
-export function createNostrClient({ loadLibrary = () => import("./vendor/nostr.js"), urls = RELAY_URLS, discoveryUrls = urls === RELAY_URLS ? DISCOVERY_URLS : urls } = {}) {
+export function createNostrClient({ loadLibrary = () => import("./vendor/nostr.js"), urls = [], discoveryUrls = urls.length ? urls : DISCOVERY_URLS } = {}) {
   // Keep signed events in memory after an unacknowledged publish. A retry
   // must use the exact same ID, since a relay may have stored the first event.
   const pending = new Map();
@@ -269,7 +266,7 @@ export function createNostrClient({ loadLibrary = () => import("./vendor/nostr.j
       } catch { return undefined; }
     }));
     const latest = results.reduce((best, candidate) => newerList(candidate, best) ? candidate : best, undefined);
-    return latest ? { source: "nip65", ...latest } : { source: "default", entries: defaultRelayList(urls) };
+    return latest ? { source: "nip65", ...latest } : { source: "none", entries: [] };
   }
 
   async function getHistory(relay, pubkey, scenes) {

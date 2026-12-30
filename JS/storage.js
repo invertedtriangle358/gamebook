@@ -2,7 +2,7 @@ import { endingIds, legacyEndingId } from "./scenario.js";
 
 export const SAVE_KEY = "nostr-gamebook:vol0:endings:v1";
 export const ENDING_KEY_PREFIX = "nostr-gamebook:vol0:ending:v2:";
-const LEGACY_KEY = "endings";
+export const LEGACY_KEY = "endings";
 export const endingKey = id => ENDING_KEY_PREFIX + encodeURIComponent(id);
 
 export function createEndingStore(scenes, storage, onError = () => {}) {
@@ -51,6 +51,28 @@ export function createEndingStore(scenes, storage, onError = () => {}) {
 
   return {
     has,
+    // A deletion in another tab must invalidate cached achievements.
+    sync(key, newValue) {
+      if (key === null) unlocked.clear();
+      else if (key.startsWith(ENDING_KEY_PREFIX) && newValue !== "1") {
+        for (const id of unlocked) if (endingKey(id) === key) unlocked.delete(id);
+      }
+    },
+    reset() {
+      unlocked.clear();
+      if (!storage) return true; // memory-only session
+      try {
+        // Remove legacy data first so reloading cannot migrate it back.
+        storage.removeItem(SAVE_KEY);
+        storage.removeItem(LEGACY_KEY);
+        // Include obsolete scene IDs without touching unrelated app/login keys.
+        for (let i = storage.length - 1; i >= 0; i--) {
+          const key = storage.key(i);
+          if (key?.startsWith(ENDING_KEY_PREFIX)) storage.removeItem(key);
+        }
+        return true;
+      } catch { warn(); return false; }
+    },
     unlock(id) {
       if (!known.has(id) || has(id)) return false;
       unlocked.add(id);
