@@ -127,6 +127,17 @@ body {
   #game, #log-panel, #relay-panel, #post-panel { min-height: 0; }
   #game, #relay-panel, #post-panel { overflow-y: auto; }
   #game { margin-bottom: 10px; }
+  #choices[data-screen="title"] {
+    display: grid;
+    grid-template-columns: minmax(0, max-content);
+    justify-content: start;
+    justify-items: stretch;
+  }
+  #post-send {
+    font-size: .9em;
+    padding: 8px;
+    min-height: 40px;
+  }
   #log-panel {
     overflow-y: auto;
     margin-bottom: 10px;
@@ -154,14 +165,16 @@ body {
   #post-status { margin-top: 4px; }
 }
 
-/* On phones, the two main panels occupy the visible screen. The utility
-   summaries sit along the bottom; opening them expands below the main panels. */
+/* On phones, size the main panels using the stable small viewport. Browser
+   chrome appearing/disappearing during scrolling must not resize the game. */
 @media (max-width: 680px) {
   #container {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas: "game" "post" "log" "relay";
-    grid-template-rows: minmax(260px, calc((100dvh - 128px) * .73))
-                        minmax(156px, calc((100dvh - 128px) * .27)) auto auto;
+    grid-template-rows: minmax(260px, calc((100vh - 128px) * .73))
+                        minmax(156px, calc((100vh - 128px) * .27)) auto auto;
+    grid-template-rows: minmax(260px, calc((100svh - 128px) * .73))
+                        minmax(156px, calc((100svh - 128px) * .27)) auto auto;
     gap: 8px;
     margin: 8px auto;
     padding: 0 8px;
