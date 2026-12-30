@@ -236,6 +236,18 @@ test("four-panel responsive layout and ordinary public note with safe retry", as
     assert.equal(geometry.log.x, geometry.relay.x);
     assert.equal(geometry.game.x, geometry.post.x);
     assert.equal(geometry.relay.y, geometry.post.y);
+    assert.equal(geometry.log.y + geometry.log.height, geometry.relay.y);
+    const gameRatio = geometry.game.height / (geometry.game.height + geometry.post.height);
+    assert.ok(gameRatio >= 0.67 && gameRatio <= 0.73, `game ratio: ${gameRatio}`);
+    assert.ok(geometry.post.y + geometry.post.height <= 800);
+    await page.setViewportSize({ width: 1200, height: 630 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight), true);
+    assert.equal(await page.evaluate(() => {
+      const panel = document.getElementById("post-panel").getBoundingClientRect();
+      const button = document.getElementById("post-send").getBoundingClientRect();
+      return button.bottom <= panel.bottom;
+    }), true);
+    await page.setViewportSize({ width: 1200, height: 800 });
     assert.equal(await page.locator("#relay-status li").count(), 4);
     assert.equal(await page.locator("#post-send").isDisabled(), true);
     await click(page, "Nostrにログイン");

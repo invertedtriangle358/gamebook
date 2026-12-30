@@ -95,3 +95,50 @@ body {
 
 
 .nostr-note { font-size: 0.85rem; color: #bbb; }
+
+/* Desktop: use the viewport instead of sizing both rows to their content.
+   Leave enough room for controls on short screens; panels scroll internally. */
+@media (min-width: 681px) {
+  #container {
+    height: calc(100dvh - 28px);
+    min-height: 520px;
+    grid-template-rows: minmax(0, 7fr) minmax(200px, 3fr);
+    row-gap: 0;
+  }
+  #game, #log-panel, #relay-panel, #post-panel { min-height: 0; }
+  #game, #relay-panel, #post-panel { overflow-y: auto; }
+  #game { margin-bottom: 10px; }
+  #log-panel {
+    display: flex;
+    flex-direction: column;
+    border-bottom: 0;
+    border-radius: 8px 8px 0 0;
+  }
+  #log { flex: 1; min-height: 0; max-height: none; }
+  #relay-panel {
+    border-radius: 0 0 8px 8px;
+    padding: 10px 12px;
+  }
+  #relay-summary { margin: 0 0 6px; }
+  #relay-status li {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0 8px;
+    padding: 3px 0;
+  }
+  #post-panel {
+    display: flex;
+    flex-direction: column;
+    padding: 10px 16px;
+  }
+  #post-panel h2 { margin-bottom: 4px; }
+  #post-text {
+    flex: 1 1 0;
+    min-height: 40px;
+    resize: none;
+    margin: 4px 0 8px;
+  }
+  #post-panel > :not(#post-text) { flex-shrink: 0; }
+  #post-status { margin-top: 4px; }
+}
