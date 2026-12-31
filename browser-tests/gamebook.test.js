@@ -145,6 +145,23 @@ test("explicit Nostr connect, signed history, public-confirmation and publish th
     assert.match(await page.locator("#choices").textContent(), /橋渡りエンド[^✅]*（Nostr）/);
     assert.equal(await page.getByRole("button", { name: "Nostrアカウント管理" }).isVisible(), true);
     assert.equal(published.length, 4);
+    // Reload must restore the existing extension session and rediscover its relays.
+    await page.reload();
+    await page.getByRole("button", { name: "Nostrアカウント管理" }).waitFor();
+    await page.getByText(/履歴 4\/4 完了/).first().waitFor();
+    assert.equal(requested.length, 8);
+    assert.equal(await page.locator("#post-text").isDisabled(), false);
+    assert.equal(published.length, 4);
+    await click(page, "Nostrアカウント管理");
+    await click(page, "ログアウト");
+    await page.getByRole("button", { name: "Nostrログイン" }).waitFor();
+    await page.reload();
+    const loginButton = page.getByRole("button", { name: "Nostrログイン", exact: true });
+    await loginButton.waitFor();
+    await page.waitForFunction(() => !document.getElementById("nostr-connect").disabled);
+    assert.equal(await page.locator("#relay-status li").count(), 0);
+    assert.equal(await page.locator("#post-text").isDisabled(), true);
+    assert.equal(requested.length, 8);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -200,9 +217,57 @@ test("Keytten nsec login without persistence, signing and public-key-only login"
       const storageAndLog = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage, document.querySelector("#log").textContent]));
       assert.equal(storageAndLog.includes(nip19.nsecEncode(secret)), false);
       assert.equal(storageAndLog.includes(Buffer.from(secret).toString("hex")), false);
+      await page.reload();
+      if (readOnly) {
+        await page.getByRole("button", { name: "Nostrアカウント管理" }).waitFor();
+        await page.getByText(/履歴 4\/4 完了/).first().waitFor();
+      } else {
+        await page.getByRole("button", { name: "Nostrログイン", exact: true }).waitFor();
+        await page.waitForFunction(() => !document.getElementById("nostr-connect").disabled);
+        assert.equal(await page.locator("#relay-status li").count(), 0);
+      }
+      assert.equal(await page.locator("#post-text").isDisabled(), true);
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
   }
+});
+
+test("saved encrypted nsec requires explicit unlock after reload", async () => {
+  const page = await browser.newPage();
+  const sockets = [];
+  try {
+    await page.routeWebSocket(/wss:\/\//, ws => {
+      sockets.push(ws.url());
+      ws.onMessage(message => {
+        const event = JSON.parse(message);
+        if (event[0] !== "REQ") return;
+        if (event[2].kinds.includes(10002)) ws.send(JSON.stringify(["EVENT", event[1], testRelayList]));
+        ws.send(JSON.stringify(["EOSE", event[1]]));
+      });
+    });
+    await page.goto(base);
+    await click(page, "Nostrログイン");
+    await click(page, "秘密鍵（nsec / ncryptsec）");
+    const dialog = page.getByRole("dialog");
+    const password = "test-only-password-12345";
+    await dialog.getByRole("textbox", { name: "秘密鍵" }).fill(nip19.nsecEncode(secret));
+    await dialog.getByRole("radio", { name: "パスワードで暗号化" }).check();
+    await dialog.locator("#new-password").fill(password);
+    await dialog.locator("#confirm-password").fill(password);
+    await click(page, "ログイン");
+    await page.getByText(/履歴 4\/4 完了/).first().waitFor();
+    const previousSockets = sockets.length;
+    await page.reload();
+    await page.locator("#log").getByText("保存済みの鍵はNostrログインからロック解除できます。").waitFor();
+    assert.equal(await dialog.count(), 0);
+    assert.equal(await page.locator("#post-text").isDisabled(), true);
+    assert.equal(sockets.length, previousSockets);
+    await click(page, "Nostrログイン");
+    await dialog.getByLabel("パスワード", { exact: true }).fill(password);
+    await click(page, "解除");
+    await page.getByText(/履歴 4\/4 完了/).first().waitFor();
+    assert.equal(await page.locator("#post-text").isDisabled(), false);
+  } finally { await page.close(); }
 });
 
 test("multi-tab achievements survive independent saves and update the open list", async () => {
@@ -224,7 +289,7 @@ test("multi-tab achievements survive independent saves and update the open list"
     await click(a, "タイトルに戻る");
     await a.evaluate(() => localStorage.setItem("unrelated", "keep"));
     a.once("dialog", async dialog => {
-      assert.match(dialog.message(), /^すべてのクリアデータを削除し初期状態にしますか/);
+      assert.match(dialog.message(), /^すべてのクリアデータを削除し初期状態にしますか？/);
       await dialog.dismiss();
     });
     await click(a, "リセット");
@@ -268,6 +333,7 @@ test("four-panel responsive layout and ordinary public note with safe retry", as
     await page.goto(base);
     const startButton = page.getByRole("button", { name: "ゲームスタート", exact: true });
     await startButton.waitFor();
+    await page.waitForFunction(() => !document.getElementById("nostr-connect").disabled);
     const startBox = await startButton.boundingBox();
     const endingBox = await page.getByRole("button", { name: "エンディング一覧", exact: true }).boundingBox();
     const postBox = await page.locator("#post-send").boundingBox();
@@ -296,6 +362,10 @@ test("four-panel responsive layout and ordinary public note with safe retry", as
     assert.ok(gameRatio >= 0.67 && gameRatio <= 0.73, `game ratio: ${gameRatio}`);
     assert.ok(geometry.post.y + geometry.post.height <= 800);
     await page.setViewportSize({ width: 1200, height: 630 });
+    const shortGame = await page.locator("#game").boundingBox();
+    const shortPost = await page.locator("#post-panel").boundingBox();
+    assert.ok(Math.abs(shortPost.height - geometry.post.height) <= 1);
+    assert.ok(Math.abs(geometry.game.height - shortGame.height - 170) <= 1);
     assert.equal(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight), true);
     assert.equal(await page.evaluate(() => {
       const panel = document.getElementById("post-panel").getBoundingClientRect();
@@ -385,11 +455,16 @@ test("four-panel responsive layout and ordinary public note with safe retry", as
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     assert.ok(await page.evaluate(() => window.scrollY > 0));
     assert.ok(Math.abs(await page.locator("#game").evaluate(el => el.getBoundingClientRect().height) - mobile.gameHeight) <= 1);
-    assert.equal(await page.evaluate(() => Array.from(document.styleSheets).some(sheet => {
-      try { return Array.from(sheet.cssRules).some(rule => rule.cssText.includes("svh")); }
-      catch { return false; }
-    })), true);
     await page.locator("#log-panel summary").click();
+    await page.setViewportSize({ width: 360, height: 660 });
+    const shorter = await page.evaluate(() => {
+      const height = id => document.getElementById(id).getBoundingClientRect().height;
+      return {game:height("game"),post:height("post-panel"),log:height("log-panel"),relay:height("relay-panel")};
+    });
+    assert.ok(Math.abs(mobile.gameHeight - shorter.game - 80) <= 1);
+    assert.ok(Math.abs(mobile.postBottom - mobile.postTop - shorter.post) <= 1);
+    assert.equal(shorter.log, shorter.relay);
+    await page.setViewportSize({ width: 360, height: 740 });
     await page.locator("#relay-panel summary").click();
     await page.locator("#relay-status").getByText("relay.damus.io", { exact: false }).waitFor();
     assert.equal(await page.locator("#nostr-refresh").isVisible(), true);

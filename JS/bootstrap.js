@@ -2,7 +2,7 @@
 // embedded document before importing any game or signer code. For stronger
 // protection, serve an HTTP CSP frame-ancestors 'none' on a dedicated origin.
 if (window.top === window.self) {
-  await import("./main.js?v=10");
+  await import("./main.js?v=11");
 } else {
   document.getElementById("container").replaceChildren();
   const message = document.createElement("p");

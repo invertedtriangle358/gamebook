@@ -120,10 +120,11 @@ body {
    Leave enough room for controls on short screens; panels scroll internally. */
 @media (min-width: 681px) {
   #container {
+    height: calc(100vh - 28px);
     height: calc(100dvh - 28px);
     min-height: 520px;
     grid-template-areas: "log game" "relay game" "relay post";
-    grid-template-rows: minmax(0, 4fr) minmax(0, 3fr) minmax(180px, 3fr);
+    grid-template-rows: 40% minmax(0, 1fr) 224px;
     row-gap: 0;
   }
   #game, #log-panel, #relay-panel, #post-panel { min-height: 0; }
@@ -166,16 +167,18 @@ body {
   #post-panel > :not(#post-editor) { flex-shrink: 0; }
 }
 
-/* On phones, size the main panels using the stable small viewport. Browser
-   chrome appearing/disappearing during scrolling must not resize the game. */
+/* On phones, let the game absorb viewport height changes. Keep the post
+   panel and collapsed utility headers independent of the viewport height. */
 @media (max-width: 680px) {
   #container {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas: "game" "post" "log" "relay";
-    grid-template-rows: minmax(260px, calc((100vh - 128px) * .73))
-                        minmax(156px, calc((100vh - 128px) * .27)) auto auto;
-    grid-template-rows: minmax(260px, calc((100svh - 128px) * .73))
-                        minmax(156px, calc((100svh - 128px) * .27)) auto auto;
+    --post-height: 166px;
+    --utility-space: 128px;
+    grid-template-rows: minmax(260px, calc(100vh - var(--utility-space) - var(--post-height)))
+                        var(--post-height) auto auto;
+    grid-template-rows: minmax(260px, calc(100dvh - var(--utility-space) - var(--post-height)))
+                        var(--post-height) auto auto;
     gap: 8px;
     margin: 8px auto;
     padding: 0 8px;
