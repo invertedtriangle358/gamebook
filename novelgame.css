@@ -32,17 +32,18 @@ body {
 
 #game { grid-area: game; }
 #log-panel { grid-area: log; }
-#game h1 { margin: 0; font-size: 1.4rem; }
+#game h1 { margin: 0 0 12px; font-size: 1.4rem; }
 #log-panel summary, #relay-panel summary { margin: 0 0 8px; font-size: 1rem; font-weight: bold; }
 #log-panel summary, #relay-panel summary { cursor: pointer; }
 #log-panel summary:focus-visible, #relay-panel summary:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 #nostr-refresh { min-height: 40px; padding: 6px 10px; margin: 0 0 6px; }
-.copyright, #nostr-status { font-size: .85rem; }
+#nostr-status { font-size: .85rem; }
 .nostr-controls { border-bottom: 1px solid #285e28; padding-bottom: 8px; }
 #log { max-height: 440px; overflow-y: auto; font-size: .85em; }
 #log > div { padding: 3px 0; }
 .log-time { color: #fff; font-weight: bold; }
 #text { white-space: pre-wrap; margin: 1em 0; font-size: 1.2em; }
+#choices[data-screen="title"] { margin-top: 12px; }
 #choices { display: flex; flex-direction: column; align-items: flex-start; gap: .5em; }
 
 .choice {
@@ -65,7 +66,8 @@ body {
 
 #relay-panel { grid-area: relay; }
 #post-panel { grid-area: post; }
-#relay-summary, #post-notice, #post-count { font-size: .85rem; }
+#relay-hint, #relay-summary, #post-notice, #post-count { font-size: .85rem; }
+#relay-hint { margin: 0 0 8px; }
 #relay-status { list-style: none; padding: 0; margin: 0; font-size: .85rem; }
 #relay-status li { padding: 6px 0; border-top: 1px solid #285e28; }
 #relay-status li span { display: block; color: #bbb; }
@@ -180,7 +182,8 @@ body {
   }
   #game, #post-panel { min-height: 0; overflow-y: auto; padding: 10px 12px; }
   #game h1 { font-size: 1.1rem; line-height: 1.3; }
-  .copyright { margin: 3px 0 6px; }
+  #game h1 { margin-bottom: 8px; }
+  #choices[data-screen="title"] { margin-top: 8px; }
   #nostr-status, .nostr-note { margin: 4px 0; }
   .nostr-controls { padding-bottom: 5px; }
   #text { margin: .65em 0; font-size: 1.1em; }

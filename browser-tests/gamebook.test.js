@@ -49,6 +49,7 @@ test("offline play, save on arrival, reload, mobile layout, safe log rendering",
     page.on("request", request => requests.push(request.url()));
     await page.goto(base);
     await click(page, "ゲームスタート");
+    assert.equal(await page.locator("#text").isVisible(), true);
     await click(page, "左の道");
     await click(page, "橋を探す");
     assert.match(await page.locator("#text").textContent(), /橋/);
@@ -112,7 +113,7 @@ test("explicit Nostr connect, signed history, public-confirmation and publish th
     await page.goto(base);
     await page.getByRole("button", { name: "ゲームスタート" }).waitFor();
     assert.equal(requested.length, 0);
-    await click(page, "Nostrにログイン");
+    await click(page, "Nostrログイン");
     await click(page, "ブラウザー拡張機能");
     await page.getByRole("button", { name: "Nostrアカウント管理" }).waitFor();
     await page.getByText(/履歴 4\/4 完了/).first().waitFor();
@@ -163,7 +164,7 @@ test("Keytten nsec login without persistence, signing and public-key-only login"
         }
       }));
       await page.goto(base);
-      await click(page, "Nostrにログイン");
+      await click(page, "Nostrログイン");
       const dialog = page.getByRole("dialog");
       for (const name of ["秘密鍵（nsec / ncryptsec）", "見るだけ（npub）"]) {
         await dialog.getByRole("button", { name, exact: true }).waitFor();
@@ -300,10 +301,15 @@ test("four-panel responsive layout and ordinary public note with safe retry", as
     await page.setViewportSize({ width: 1200, height: 800 });
     assert.equal(await page.locator("#relay-status li").count(), 0);
     assert.equal(await page.locator("#relay-summary").isVisible(), false);
+    assert.equal(await page.locator("#relay-hint").isVisible(), true);
+    assert.equal(await page.locator("#relay-hint").textContent(), "Nostrログインをするとリレーリストを取得します");
+    assert.equal(await page.locator("#game").getByText(/inverted\.triangle358 © 2025|秘密鍵の直接入力|^Nostrゲームブック$/).count(), 0);
+    assert.equal(await page.locator("#text").isVisible(), false);
     assert.equal(await page.locator("#post-send").isDisabled(), true);
-    await click(page, "Nostrにログイン");
+    await click(page, "Nostrログイン");
     await click(page, "ブラウザー拡張機能");
     await page.locator("#log").getByText(/履歴取得中/).waitFor();
+    assert.equal(await page.locator("#relay-hint").isVisible(), false);
     await page.getByText("接続済み", { exact: true }).first().waitFor();
     // Wait until every mock relay has the subscription before replying.
     await page.waitForFunction(() => document.querySelectorAll('#relay-status li[data-phase="connected"]').length === 4);
@@ -426,7 +432,7 @@ test("login discovers NIP-65 relays, queries selected list, publishes only to wr
       });
     });
     await page.goto(base);
-    await click(page,"Nostrにログイン");
+    await click(page,"Nostrログイン");
     await click(page,"ブラウザー拡張機能");
     await page.getByText(/履歴 3\/3 完了/).first().waitFor();
     assert.deepEqual(queries.filter(([,kind])=>kind===1).map(([host])=>host).sort(),
@@ -476,7 +482,7 @@ test("no signed NIP-65 list means no fallback history or publication", async () 
     }));
     await page.goto(base);
     assert.equal(await page.locator("#relay-status li").count(), 0);
-    await click(page, "Nostrにログイン");
+    await click(page, "Nostrログイン");
     await click(page, "ブラウザー拡張機能");
     await page.locator("#log").getByText(/本人の利用可能なリレーが見つかりません/).waitFor();
     assert.ok(requests.length > 0);
