@@ -1,9 +1,9 @@
 import { loadScenario } from "./scenario.js";
 import { createEndingStore, ENDING_KEY_PREFIX } from "./storage.js?v=10";
-import { createNostrClient, createRelaySession, MAX_NOTE_LENGTH } from "./relay.js?v=10";
+import { createNostrClient, createRelaySession, MAX_NOTE_LENGTH } from "./relay.js?v=13";
 import { createLogin, safeAuthError } from "./auth.js?v=10";
 import { log } from "./logger.js";
-import { renderGame } from "./game-view.js";
+import { renderGame } from "./game-view.js?v=13";
 
 const textEl = document.getElementById("text");
 const choicesEl = document.getElementById("choices");
@@ -46,10 +46,10 @@ function closeRelaySession() {
   sessionUrls = "";
   connectionPhases.clear();
 }
-function useRelaySession(token) {
+function useRelaySession(token, reconnect) {
   const urls = relayList.entries.map(entry => entry.url);
   const key = JSON.stringify([...urls].sort());
-  if (relaySession && key === sessionUrls && ![...connectionPhases.values()].includes("blocked")) return;
+  if (!reconnect && relaySession && key === sessionUrls && ![...connectionPhases.values()].includes("blocked")) return;
   closeRelaySession();
   sessionUrls = key;
   relaySession = createRelaySession(urls, {
@@ -66,7 +66,7 @@ let screen = { type: "loading" };
 function render() {
   renderGame({ textEl, choicesEl, screen, scenes, store, remoteEndings, account, canSign,
     hasWriteRelay: hasWriteRelay(), loginBusy, refreshing, sending, sendingNote,
-    initialize, showScene, navigate, resetEndings, showTitle, publishResult });
+    initialize, showScene, navigate, resetEndings, showTitle, publishResult, loadHistory });
   updateNostrControls();
 }
 
@@ -128,6 +128,7 @@ function showTitle() { navigate({ type: "title" }); }
 function resetEndings() {
   if (loginBusy || sending || refreshing) return;
   if (!window.confirm("すべてのクリアデータを削除し初期状態にしますか？\n（Nostrに公開済みの記録は削除されません）")) return;
+  remoteEndings.clear();
   writeLog(store.reset() ? "端末のクリアデータをリセットしました。" : "クリアデータの削除に失敗しました。");
   showTitle();
 }
@@ -143,7 +144,7 @@ function showScene(id) {
   navigate({ type: "scene", id });
 }
 
-async function refreshHistory() {
+async function refreshRelays(reconnect = false) {
   if (!account || refreshing || sending || pageSuspended) return;
   const identity = account, token = generation;
   refreshing = true;
@@ -170,14 +171,28 @@ async function refreshHistory() {
     if (discovered.source === "none") writeLog("取得済みのリレーリストを使用します。");
     writeLog(`本人のリレーリスト: ${relayList.entries.length} 件${relayList.truncated ? "（取得上限あり）" : ""}`);
     if (canSign && !hasWriteRelay()) writeLog("投稿先の書き込み可能なリレーがありません。");
-    useRelaySession(token);
-    const targetUrls = writeUrls();
-    const connectOnlyUrls = relayList.entries.filter(entry => !entry.write).map(entry => entry.url);
-    if (targetUrls.length) writeLog("履歴取得中…");
-    else writeLog("履歴を取得できる書き込みリレーがありません。");
+    useRelaySession(token, reconnect);
     render();
-    const result = await nostr.history(identity, scenes, {
-      targetUrls, connectOnlyUrls, session: relaySession });
+    const result = await nostr.connectRelays(relayList.entries.map(entry => entry.url), relaySession);
+    if (token !== generation) return;
+    writeLog(`リレー接続: ${result.success}/${result.total} 完了`);
+    if (!result.success) writeLog("リレーに接続できませんでした。リレー情報を更新して再試行できます。");
+  } catch {
+    if (token === generation) writeLog("リレー情報の取得・接続に失敗しました。再試行できます。");
+  } finally {
+    if (discoveryController === controller) discoveryController = undefined;
+    if (token === generation) { refreshing = false; render(); }
+  }
+}
+
+async function loadHistory() {
+  if (!account || !relaySession || !hasWriteRelay() || loginBusy || refreshing || sending || pageSuspended) return;
+  const identity = account, token = generation;
+  refreshing = true;
+  writeLog("クリア履歴を取得中…");
+  render();
+  try {
+    const result = await nostr.history(identity, scenes, { targetUrls: writeUrls(), session: relaySession });
     if (token !== generation) return;
     // Retain valid records already read, including partial responses.
     for (const ending of result.endings) remoteEndings.add(ending);
@@ -189,7 +204,6 @@ async function refreshHistory() {
       writeLog("履歴取得に失敗しました。再取得できます。");
     }
   } finally {
-    if (discoveryController === controller) discoveryController = undefined;
     if (token === generation) { refreshing = false; render(); }
   }
 }
@@ -215,7 +229,7 @@ function sessionChanged(session) {
   refreshing = false;
   relayList = { source: "none", entries: [] };
   render();
-  if (account) void refreshHistory();
+  if (account) void refreshRelays();
 }
 
 async function ensureLogin() {
@@ -287,7 +301,7 @@ async function publishResult(scene) {
   } finally {
     sending = false;
     render();
-    if (token !== generation && account) void refreshHistory();
+    if (token !== generation && account) void refreshRelays();
   }
 }
 
@@ -319,7 +333,7 @@ async function publishNote() {
     sending = false;
     sendingNote = false;
     render();
-    if (token !== generation && account) void refreshHistory();
+    if (token !== generation && account) void refreshRelays();
   }
 }
 
@@ -349,7 +363,7 @@ window.addEventListener("pagehide", () => {
 });
 window.addEventListener("pageshow", event => {
   pageSuspended = false;
-  if (event.persisted && account && !relaySession) void refreshHistory();
+  if (event.persisted && account && !relaySession) void refreshRelays();
 });
 window.addEventListener("storage", event => {
   if (event.key === null || event.key.startsWith(ENDING_KEY_PREFIX)) {
@@ -358,7 +372,7 @@ window.addEventListener("storage", event => {
   }
 });
 nostrButton.addEventListener("click", openLogin);
-refreshButton.addEventListener("click", refreshHistory);
+refreshButton.addEventListener("click", () => refreshRelays(true));
 postText.addEventListener("input", updatePostControls);
 postSend.addEventListener("click", publishNote);
 const mobileLayout = window.matchMedia("(max-width: 680px)");

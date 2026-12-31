@@ -90,6 +90,7 @@ test("invalid JSON displays retry and can recover", async () => {
 test("explicit Nostr connect, signed history, public-confirmation and publish through mock relays", async () => {
   const page = await browser.newPage();
   const requested = [], published = [], errors = [];
+  let discoveryRequests = 0;
   try {
     page.on("pageerror", error => errors.push(error.message));
     await page.exposeFunction("testPublicKey", () => pubkey);
@@ -105,8 +106,14 @@ test("explicit Nostr connect, signed history, public-confirmation and publish th
       ws.onMessage(message => {
         const event = JSON.parse(message);
         if (event[0] === "REQ") {
-          if (event[2].kinds.includes(10002)) ws.send(JSON.stringify(["EVENT", event[1], testRelayList]));
-          if (event[2].kinds.includes(1)) { requested.push(event); ws.send(JSON.stringify(["EVENT", event[1], history])); }
+          if (event[2].kinds.includes(10002)) {
+            discoveryRequests++;
+            ws.send(JSON.stringify(["EVENT", event[1], testRelayList]));
+          }
+          if (event[2].kinds.includes(1)) {
+            requested.push(event);
+            for (const record of [history, ...published]) ws.send(JSON.stringify(["EVENT", event[1], record]));
+          }
           ws.send(JSON.stringify(["EOSE", event[1]]));
         } else if (event[0] === "EVENT") {
           published.push(event[1]);
@@ -116,11 +123,20 @@ test("explicit Nostr connect, signed history, public-confirmation and publish th
     });
     await page.goto(base);
     await page.getByRole("button", { name: "ゲームスタート" }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "コンティニュー", exact: true }).isDisabled(), true);
     assert.equal(requested.length, 0);
     await click(page, "Nostrログイン");
     await click(page, "ブラウザー拡張機能");
     await page.getByRole("button", { name: "Nostrアカウント管理" }).waitFor();
+    await page.getByText(/リレー接続: 4\/4 完了/).first().waitFor();
+    assert.equal(requested.length, 0);
+    await click(page, "エンディング一覧");
+    assert.equal(await page.locator("#choices").getByText(/✅/).count(), 0);
+    await click(page, "タイトルに戻る");
+    const discoveryBefore = discoveryRequests;
+    await click(page, "コンティニュー");
     await page.getByText(/履歴 4\/4 完了/).first().waitFor();
+    assert.equal(discoveryRequests, discoveryBefore);
     assert.equal(requested.length, 4);
     await click(page, "エンディング一覧");
     assert.match(await page.locator("#choices").textContent(), /✅.*橋渡りエンド/);
@@ -141,15 +157,29 @@ test("explicit Nostr connect, signed history, public-confirmation and publish th
     await click(page, "リセット");
     await page.locator("#log").getByText(/端末のクリアデータをリセットしました/).waitFor();
     await click(page, "エンディング一覧");
-    assert.match(await page.locator("#choices").textContent(), /水死エンド[^✅]*（Nostr）/);
-    assert.match(await page.locator("#choices").textContent(), /橋渡りエンド[^✅]*（Nostr）/);
+    assert.equal(await page.locator("#choices").getByText(/✅/).count(), 0);
     assert.equal(await page.getByRole("button", { name: "Nostrアカウント管理" }).isVisible(), true);
     assert.equal(published.length, 4);
-    // Reload must restore the existing extension session and rediscover its relays.
+    const socketsBefore = discoveryRequests;
+    await click(page, "リレー情報を更新");
+    await page.getByText(/リレー接続: 4\/4 完了/).nth(1).waitFor();
+    assert.ok(discoveryRequests > socketsBefore);
+    assert.equal(requested.length, 4);
+    assert.equal(await page.locator("#choices").getByText(/✅/).count(), 0);
+    await click(page, "タイトルに戻る");
+    await click(page, "コンティニュー");
+    await page.getByText(/履歴 4\/4 完了/).nth(1).waitFor();
+    assert.equal(requested.length, 8);
+    await click(page, "エンディング一覧");
+    assert.match(await page.locator("#choices").textContent(), /水死エンド[^✅]*（Nostr）/);
+    assert.match(await page.locator("#choices").textContent(), /橋渡りエンド[^✅]*（Nostr）/);
+    // Reload restores the account and sockets, never history.
     await page.reload();
     await page.getByRole("button", { name: "Nostrアカウント管理" }).waitFor();
-    await page.getByText(/履歴 4\/4 完了/).first().waitFor();
+    await page.getByText(/リレー接続: 4\/4 完了/).first().waitFor();
     assert.equal(requested.length, 8);
+    await click(page, "エンディング一覧");
+    assert.equal(await page.locator("#choices").getByText(/✅/).count(), 0);
     assert.equal(await page.locator("#post-text").isDisabled(), false);
     assert.equal(published.length, 4);
     await click(page, "Nostrアカウント管理");
@@ -201,7 +231,7 @@ test("Keytten nsec login without persistence, signing and public-key-only login"
         assert.equal(await dialog.getByRole("radio", { name: /平文/ }).count(), 0);
         await click(page, "ログイン");
       }
-      await page.getByText(/履歴 4\/4 完了/).first().waitFor();
+      await page.getByText(/リレー接続: 4\/4 完了/).first().waitFor();
       await click(page, "ゲームスタート");
       await click(page, "左の道");
       await click(page, "泳いで渡る");
@@ -220,7 +250,7 @@ test("Keytten nsec login without persistence, signing and public-key-only login"
       await page.reload();
       if (readOnly) {
         await page.getByRole("button", { name: "Nostrアカウント管理" }).waitFor();
-        await page.getByText(/履歴 4\/4 完了/).first().waitFor();
+        await page.getByText(/リレー接続: 4\/4 完了/).first().waitFor();
       } else {
         await page.getByRole("button", { name: "Nostrログイン", exact: true }).waitFor();
         await page.waitForFunction(() => !document.getElementById("nostr-connect").disabled);
@@ -255,7 +285,7 @@ test("saved encrypted nsec requires explicit unlock after reload", async () => {
     await dialog.locator("#new-password").fill(password);
     await dialog.locator("#confirm-password").fill(password);
     await click(page, "ログイン");
-    await page.getByText(/履歴 4\/4 完了/).first().waitFor();
+    await page.getByText(/リレー接続: 4\/4 完了/).first().waitFor();
     const previousSockets = sockets.length;
     await page.reload();
     await page.locator("#log").getByText("保存済みの鍵はNostrログインからロック解除できます。").waitFor();
@@ -265,7 +295,7 @@ test("saved encrypted nsec requires explicit unlock after reload", async () => {
     await click(page, "Nostrログイン");
     await dialog.getByLabel("パスワード", { exact: true }).fill(password);
     await click(page, "解除");
-    await page.getByText(/履歴 4\/4 完了/).first().waitFor();
+    await page.getByText(/リレー接続: 4\/4 完了/).first().waitFor();
     assert.equal(await page.locator("#post-text").isDisabled(), false);
   } finally { await page.close(); }
 });
@@ -382,7 +412,10 @@ test("four-panel responsive layout and ordinary public note with safe retry", as
     assert.equal(await page.locator("#post-send").isDisabled(), true);
     await click(page, "Nostrログイン");
     await click(page, "ブラウザー拡張機能");
-    await page.locator("#log").getByText(/履歴取得中/).waitFor();
+    await page.getByText(/リレー接続: 4\/4 完了/).first().waitFor();
+    assert.equal(historyReplies.length, 0);
+    await click(page, "コンティニュー");
+    await page.locator("#log").getByText(/クリア履歴を取得中/).waitFor();
     assert.equal(await page.locator("#relay-hint").isVisible(), false);
     await page.getByText("接続済み", { exact: true }).first().waitFor();
     // Wait until every mock relay has the subscription before replying.
@@ -556,6 +589,9 @@ test("login discovers NIP-65 relays, queries selected list, publishes only to wr
     await page.goto(base);
     await click(page,"Nostrログイン");
     await click(page,"ブラウザー拡張機能");
+    await page.getByText(/リレー接続: 3\/3 完了/).first().waitFor();
+    assert.equal(queries.filter(([,kind])=>kind===1).length,0);
+    await click(page, "コンティニュー");
     await page.getByText(/履歴 2\/2 完了/).first().waitFor();
     assert.deepEqual(queries.filter(([,kind])=>kind===1).map(([host])=>host).sort(),
       ["both.example","writer.example"]);
@@ -580,6 +616,13 @@ test("login discovers NIP-65 relays, queries selected list, publishes only to wr
     await page.waitForFunction(() => document.querySelectorAll('#relay-status li[data-phase="connected"]').length === 3);
     assert.equal(sockets.get("reader.example").length,2);
     assert.equal(sockets.get("writer.example").length,1);
+    const historyCount = queries.filter(([,kind])=>kind===1).length;
+    await click(page, "リレー情報を更新");
+    await page.getByText(/リレー接続: 3\/3 完了/).nth(1).waitFor();
+    assert.equal(queries.filter(([,kind])=>kind===1).length,historyCount);
+    assert.equal(sockets.get("reader.example").length,3);
+    assert.equal(sockets.get("writer.example").length,2);
+    assert.equal(sockets.get("both.example").length,2);
     await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent("pagehide")));
     for (let i=0;i<40 && closed.filter(host=>host!=="reader.example").length<2;i++) await new Promise(r=>setTimeout(r,25));
     assert.ok(closed.includes("both.example") && closed.includes("writer.example"));
@@ -611,6 +654,7 @@ test("no signed NIP-65 list means no fallback history or publication", async () 
     assert.ok(requests.every(kinds => Array.isArray(kinds) && kinds.length === 1 && kinds[0] === 10002));
     assert.equal(await page.locator("#relay-status li").count(), 0);
     assert.equal(await page.locator("#relay-summary").isVisible(), false);
+    assert.equal(await page.getByRole("button", { name: "コンティニュー", exact: true }).isDisabled(), true);
     await page.locator("#post-text").fill("hello");
     assert.equal(await page.locator("#post-send").isDisabled(), true);
     assert.equal(await page.locator("#post-panel").getByText(/リレー情報を取得中|リレーが見つかりません/).count(), 0);
@@ -665,6 +709,8 @@ test("game relay oversized messages are blocked before parsing without automatic
     await page.goto(base);
     await click(page,"Nostrログイン");
     await click(page,"ブラウザー拡張機能");
+    await page.getByText(/リレー接続: 2\/2 完了/).first().waitFor();
+    await click(page, "コンティニュー");
     await page.locator("#log").getByText(/受信制限を超えたため切断/).waitFor();
     await page.locator("#log").getByText(/履歴 1\/2 完了/).waitFor();
     assert.equal(await page.locator('#relay-status li[data-phase="blocked"]').count(),1);

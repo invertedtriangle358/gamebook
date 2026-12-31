@@ -10,7 +10,7 @@ function addButton(choicesEl, label, action, disabled = false) {
   return button;
 }
 
-export function renderGame({ textEl, choicesEl, screen, scenes, store, remoteEndings, account, canSign, hasWriteRelay, loginBusy, refreshing, sending, sendingNote, initialize, showScene, navigate, resetEndings, showTitle, publishResult }) {
+export function renderGame({ textEl, choicesEl, screen, scenes, store, remoteEndings, account, canSign, hasWriteRelay, loginBusy, refreshing, sending, sendingNote, initialize, showScene, navigate, resetEndings, showTitle, publishResult, loadHistory }) {
   const add = (label, action, disabled) => addButton(choicesEl, label, action, disabled);
   choicesEl.replaceChildren();
   choicesEl.dataset.screen = screen.type;
@@ -23,6 +23,7 @@ export function renderGame({ textEl, choicesEl, screen, scenes, store, remoteEnd
   } else if (screen.type === "title") {
     textEl.textContent = "";
     add("ゲームスタート", () => showScene("start"));
+    add("コンティニュー", loadHistory, !account || !hasWriteRelay || loginBusy || refreshing || sending);
     add("エンディング一覧", () => navigate({ type: "endings" }));
     add("リセット", resetEndings, loginBusy || sending || refreshing);
   } else if (screen.type === "endings") {
