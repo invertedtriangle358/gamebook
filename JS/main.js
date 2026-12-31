@@ -9,9 +9,9 @@ const choicesEl = document.getElementById("choices");
 const logEl = document.getElementById("log");
 const nostrButton = document.getElementById("nostr-connect");
 const nostrStatus = document.getElementById("nostr-status");
-const nostrNote = document.getElementById("nostr-note");
 const refreshButton = document.getElementById("nostr-refresh");
 const relayStatus = document.getElementById("relay-status");
+const relayHint = document.getElementById("relay-hint");
 const relaySummary = document.getElementById("relay-summary");
 const postText = document.getElementById("post-text");
 const postSend = document.getElementById("post-send");
@@ -69,13 +69,14 @@ function addButton(label, action, disabled = false) {
 function render() {
   choicesEl.replaceChildren();
   choicesEl.dataset.screen = screen.type;
+  textEl.hidden = screen.type === "title";
   if (screen.type === "loading") {
     textEl.textContent = "読み込み中…";
   } else if (screen.type === "error") {
     textEl.textContent = "シナリオを読み込めませんでした。";
     addButton("再試行", initialize);
   } else if (screen.type === "title") {
-    textEl.textContent = "Nostrゲームブック";
+    textEl.textContent = "";
     addButton("ゲームスタート", () => showScene("start"));
     addButton("エンディング一覧", () => navigate({ type: "endings" }));
     addButton("リセット", resetEndings, loginBusy || sending || refreshing);
@@ -118,9 +119,8 @@ function render() {
 
 function updateNostrControls() {
   nostrButton.disabled = !scenes || loginBusy || sending;
-  nostrButton.textContent = loginBusy ? "ログイン画面…" : account ? "Nostrアカウント管理" : "Nostrにログイン";
+  nostrButton.textContent = loginBusy ? "ログイン画面…" : account ? "Nostrアカウント管理" : "Nostrログイン";
   nostrStatus.textContent = account ? `ログイン済み（${canSign ? method : "閲覧のみ"}）` : "未ログイン（ゲームはそのまま遊べます）";
-  nostrNote.hidden = Boolean(account);
   refreshButton.hidden = !account;
   refreshButton.disabled = refreshing || sending || loginBusy;
   updateRelayPanel();
@@ -128,6 +128,7 @@ function updateNostrControls() {
 }
 
 function updateRelayPanel() {
+  relayHint.hidden = Boolean(account);
   relayStatus.replaceChildren();
   const entries = account ? relayList.entries : [];
   relaySummary.hidden = !entries.length;
