@@ -221,11 +221,16 @@ export function createNostrClient({ loadLibrary = () => import("./vendor/nostr.j
     });
   }
 
-  async function history(pubkey, scenes, { onProgress, targetUrls = urls, connectOnlyUrls = [], session } = {}) {
+  // Establish sockets without opening a subscription to game history.
+  async function connectRelays(targetUrls, session) {
+    const { Relay } = await loadLibrary();
+    const results = await Promise.allSettled(targetUrls.map(url => session.run(url, Relay, () => {})));
+    return { success: results.filter(result => result.status === "fulfilled").length, total: targetUrls.length };
+  }
+
+  async function history(pubkey, scenes, { onProgress, targetUrls = urls, session } = {}) {
     if (!isPubkey(pubkey)) throw new Error("公開鍵が不正です。");
     const { Relay } = await loadLibrary();
-    // Keep read-only relays connected without querying our own posts there.
-    const connectOnly = session ? Promise.allSettled(connectOnlyUrls.map(url => session.run(url, Relay, () => {}))) : Promise.resolve();
     const results = await Promise.all(targetUrls.map(async url => {
       try {
         return { url, ...(await (session ? session.run(url, Relay, relay => getHistory(relay, pubkey, scenes)) : withRelay(url, Relay, relay => getHistory(relay, pubkey, scenes), onProgress))) };
@@ -233,7 +238,6 @@ export function createNostrClient({ loadLibrary = () => import("./vendor/nostr.j
         return { url, status: "failed", reason: "接続失敗: " + failureReason(error), endings: new Set(), count: 0 };
       }
     }));
-    await connectOnly;
     const endings = new Set(results.flatMap(result => [...result.endings]));
     return { pubkey, endings, results, success: results.filter(r => r.status === "success").length,
       partial: results.filter(r => r.status === "partial").length, total: targetUrls.length };
@@ -288,6 +292,7 @@ export function createNostrClient({ loadLibrary = () => import("./vendor/nostr.j
 
   return {
     fetchRelayList,
+    connectRelays,
     history,
     async connect(signer, scenes) {
       if (typeof signer?.getPublicKey !== "function" || typeof signer?.signEvent !== "function") {
