@@ -31,9 +31,8 @@ export function renderGame({ textEl, choicesEl, screen, scenes, store, remoteEnd
     for (const scene of scenes.values()) {
       if (!scene.end) continue;
       const row = document.createElement("div");
-      const local = store.has(scene.id);
-      const remote = remoteEndings.has(scene.id);
-      row.textContent = local || remote ? `✅ ${scene.end}（${local && remote ? "端末・Nostr" : local ? "端末" : "Nostr"}）` : "❌ ???";
+      const cleared = store.has(scene.id) || remoteEndings.has(scene.id);
+      row.textContent = cleared ? `✅ ${scene.end}` : "❌ ???";
       choicesEl.append(row);
     }
     add("タイトルに戻る", showTitle);

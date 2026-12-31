@@ -60,7 +60,7 @@ test("offline play, save on arrival, reload, mobile layout, safe log rendering",
     assert.equal(await page.getByRole("button", { name: "結果を公開投稿する" }).isDisabled(), true);
     await page.reload();
     await click(page, "エンディング一覧");
-    assert.match(await page.locator("#choices").textContent(), /✅.*橋渡りエンド/);
+    assert.equal(await page.locator("#choices").getByText(`✅ ${JSON.parse(fixture).bridge.end}`, { exact: true }).count(), 1);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await page.evaluate(async () => {
       const { log } = await import("/JS/logger.js");
@@ -139,7 +139,7 @@ test("explicit Nostr connect, signed history, public-confirmation and publish th
     assert.equal(discoveryRequests, discoveryBefore);
     assert.equal(requested.length, 4);
     await click(page, "エンディング一覧");
-    assert.match(await page.locator("#choices").textContent(), /✅.*橋渡りエンド/);
+    assert.equal(await page.locator("#choices").getByText(`✅ ${JSON.parse(fixture).bridge.end}`, { exact: true }).count(), 1);
     await click(page, "タイトルに戻る");
     await click(page, "ゲームスタート");
     await click(page, "左の道");
@@ -152,6 +152,10 @@ test("explicit Nostr connect, signed history, public-confirmation and publish th
     assert.equal(new Set(published.map(event => event.id)).size, 1);
     assert.ok(published.every(event => event.pubkey === pubkey && event.tags.some(tag => tag[0] === "ending" && tag[1] === "swim")));
     page.off("dialog", rejectUnexpectedDialog);
+    await click(page, "タイトルに戻る");
+    // Both locally and remotely recorded endings display only the name.
+    await click(page, "エンディング一覧");
+    assert.equal(await page.locator("#choices").getByText(`✅ ${JSON.parse(fixture).swim.end}`, { exact: true }).count(), 1);
     await click(page, "タイトルに戻る");
     page.once("dialog", dialog => dialog.accept());
     await click(page, "リセット");
@@ -171,8 +175,8 @@ test("explicit Nostr connect, signed history, public-confirmation and publish th
     await page.getByText(/履歴 4\/4 完了/).nth(1).waitFor();
     assert.equal(requested.length, 8);
     await click(page, "エンディング一覧");
-    assert.match(await page.locator("#choices").textContent(), /水死エンド[^✅]*（Nostr）/);
-    assert.match(await page.locator("#choices").textContent(), /橋渡りエンド[^✅]*（Nostr）/);
+    assert.equal(await page.locator("#choices").getByText(`✅ ${JSON.parse(fixture).swim.end}`, { exact: true }).count(), 1);
+    assert.equal(await page.locator("#choices").getByText(`✅ ${JSON.parse(fixture).bridge.end}`, { exact: true }).count(), 1);
     // Reload restores the account and sockets, never history.
     await page.reload();
     await page.getByRole("button", { name: "Nostrアカウント管理" }).waitFor();

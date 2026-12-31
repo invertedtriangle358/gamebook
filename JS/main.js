@@ -3,7 +3,7 @@ import { createEndingStore, ENDING_KEY_PREFIX } from "./storage.js?v=10";
 import { createNostrClient, createRelaySession, MAX_NOTE_LENGTH } from "./relay.js?v=13";
 import { createLogin, safeAuthError } from "./auth.js?v=10";
 import { log } from "./logger.js";
-import { renderGame } from "./game-view.js?v=13";
+import { renderGame } from "./game-view.js?v=14";
 
 const textEl = document.getElementById("text");
 const choicesEl = document.getElementById("choices");
