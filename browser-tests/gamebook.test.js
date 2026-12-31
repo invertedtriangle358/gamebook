@@ -752,22 +752,43 @@ test("game relay oversized messages are blocked before parsing without automatic
   } finally { await page.close(); }
 });
 
-test("production adventure reaches and saves every ending offline", async () => {
+test("production adventure fits mobile scenes and saves every ending offline", async () => {
   const scenario = JSON.parse(await readFile(resolve(root, "scenario.json"), "utf8"));
-  // Breadth-first search gives one shortest playable route to each ending.
-  const routes = new Map([["start", []]]);
-  const queue = ["start"];
-  for (let i = 0; i < queue.length; i++) {
-    const id = queue[i];
-    for (const choice of scenario[id].choices ?? []) {
-      if (routes.has(choice.next)) continue;
-      routes.set(choice.next, [...routes.get(id), choice]);
-      queue.push(choice.next);
+  // Collect complete paths, then choose paths that cover the most untested
+  // scenes first. This exercises the actual choice buttons and every scene.
+  const routes = [];
+  function collect(id, ids = [], choices = []) {
+    assert.ok(!ids.includes(id), `Cycle at ${id}`);
+    const nextIds = [...ids, id];
+    if (scenario[id].end) {
+      routes.push({ ids: nextIds, choices });
+      return;
+    }
+    for (const choice of scenario[id].choices) {
+      collect(choice.next, nextIds, [...choices, choice]);
     }
   }
+  collect("start");
+  const untested = new Set(Object.keys(scenario));
+  const selectedRoutes = [];
+  while (untested.size) {
+    const coverage = route => route.ids.filter(id => untested.has(id)).length;
+    routes.sort((a, b) => coverage(b) - coverage(a) || a.ids.length - b.ids.length);
+    const best = routes[0];
+    assert.ok(coverage(best) > 0, "Some production scenes are unreachable");
+    selectedRoutes.push(best);
+    for (const id of best.ids) untested.delete(id);
+  }
+
   const endings = Object.entries(scenario).filter(([, scene]) => scene.end);
-  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
-  const errors = [], sockets = [];
+  const page = await browser.newPage({ viewport: { width: 360, height: 740 } });
+  const errors = [], sockets = [], overflow = new Set();
+  async function assertScene(id) {
+    assert.equal(await page.locator("#text").textContent(), scenario[id].text);
+    const scroll = await page.locator("#game").evaluate(game => game.scrollHeight - game.clientHeight);
+    if (scroll > 1) overflow.add(`${id} (+${scroll}px)`);
+  }
+
   try {
     page.on("pageerror", error => errors.push(error.message));
     page.on("websocket", socket => sockets.push(socket.url()));
@@ -775,17 +796,17 @@ test("production adventure reaches and saves every ending offline", async () => 
       contentType: "application/json", body: JSON.stringify(scenario)
     }));
     await page.goto(base);
-    for (const [id] of endings) {
-      assert.ok(routes.has(id), `Unreachable ending: ${id}`);
+    for (const route of selectedRoutes) {
       await click(page, "ゲームスタート");
-      assert.equal(await page.locator("#text").textContent(), scenario.start.text);
-      for (const choice of routes.get(id)) {
+      await assertScene("start");
+      for (const choice of route.choices) {
         await click(page, choice.label);
-        assert.equal(await page.locator("#text").textContent(), scenario[choice.next].text);
+        await assertScene(choice.next);
       }
       assert.equal(await page.getByRole("button", { name: "結果を公開投稿する" }).isDisabled(), true);
       await click(page, "タイトルに戻る");
     }
+    assert.deepEqual([...overflow], [], "Production scenes must fit the mobile game panel");
     await page.reload();
     await click(page, "エンディング一覧");
     for (const [, scene] of endings) {
