@@ -16,9 +16,18 @@ export const KEYTTEN_OPTIONS = {
   logger: { debug() {}, info() {}, warn() {}, error() {}, log() {} }
 };
 
-export async function createLogin(load = () => import("./vendor/keytten.js")) {
+export async function createLogin(load = () => import("./vendor/keytten.js"), onWarning = () => {}) {
   const { createKeytten } = await load();
-  return createKeytten(KEYTTEN_OPTIONS);
+  const messages = new Map([
+    ["nip46_session_client_key_unprotected", "注意: NIP-46接続鍵が暗号化されず保存される可能性があります。共有端末での利用は避けてください。"],
+    ["nip46_session_write_failed", "NIP-46接続情報の保存に失敗しました。"],
+    ["nip46_session_client_key_unavailable", "NIP-46接続鍵を復元できませんでした。"]
+  ]);
+  // Forward only explicitly recognized warning codes, never raw details.
+  return createKeytten({ ...KEYTTEN_OPTIONS, logger: {
+    ...KEYTTEN_OPTIONS.logger,
+    warn(code) { if (messages.has(code)) onWarning(messages.get(code)); }
+  } });
 }
 
 const SAFE_ERRORS = new Set(["not_logged_in", "session_changed", "read_only",
