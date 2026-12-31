@@ -9,7 +9,6 @@ const textEl = document.getElementById("text");
 const choicesEl = document.getElementById("choices");
 const logEl = document.getElementById("log");
 const nostrButton = document.getElementById("nostr-connect");
-const nostrStatus = document.getElementById("nostr-status");
 const refreshButton = document.getElementById("nostr-refresh");
 const relayStatus = document.getElementById("relay-status");
 const relayHint = document.getElementById("relay-hint");
@@ -73,7 +72,6 @@ function render() {
 function updateNostrControls() {
   nostrButton.disabled = !scenes || loginBusy || sending;
   nostrButton.textContent = loginBusy ? "ログイン処理中…" : account ? "Nostrアカウント管理" : "Nostrログイン";
-  nostrStatus.textContent = account ? `ログイン済み（${canSign ? method : "閲覧のみ"}）` : "未ログイン（ゲームはそのまま遊べます）";
   refreshButton.hidden = !account;
   refreshButton.disabled = refreshing || sending || loginBusy;
   updateRelayPanel();

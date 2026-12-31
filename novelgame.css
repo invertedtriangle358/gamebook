@@ -10,13 +10,31 @@ body {
   line-height: 1.6;
 }
 
+#app-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 14px;
+  flex-shrink: 0;
+}
+#game-title {
+  min-width: 0;
+  margin: 0;
+  font-size: 1.4rem;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+#nostr-connect { flex-shrink: 0; padding: 6px 12px; min-height: 44px; }
+
 #container {
   display: grid;
+  width: 100%;
   grid-template-columns: minmax(190px, 24%) minmax(0, 1fr);
   grid-template-areas: "log game"
                        "relay post";
   gap: 14px;
-  margin: 14px auto;
+  margin: 0 auto 14px;
   padding: 0 14px;
 }
 
@@ -32,19 +50,29 @@ body {
 
 #game { grid-area: game; }
 #log-panel { grid-area: log; }
-#game h1 { margin: 0 0 12px; font-size: 1.4rem; }
 #log-panel summary, #relay-panel summary { margin: 0 0 8px; font-size: 1rem; font-weight: bold; }
 #log-panel summary, #relay-panel summary { cursor: pointer; }
 #log-panel summary:focus-visible, #relay-panel summary:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 #nostr-refresh { min-height: 40px; padding: 6px 10px; margin: 0 0 6px; }
-#nostr-status { font-size: .85rem; }
-.nostr-controls { border-bottom: 1px solid #285e28; padding-bottom: 8px; }
 #log { max-height: 440px; overflow-y: auto; font-size: .85em; }
 #log > div { padding: 3px 0; }
 .log-time { color: #fff; font-weight: bold; }
 #text { white-space: pre-wrap; margin: 1em 0; font-size: 1.2em; }
-#choices[data-screen="title"] { margin-top: 12px; }
 #choices { display: flex; flex-direction: column; align-items: flex-start; gap: .5em; }
+#game:has(#choices[data-screen="title"]) {
+  display: flex;
+  flex-direction: column;
+  justify-content: safe center;
+  align-items: center;
+}
+#choices[data-screen="title"] {
+  display: grid;
+  width: min(100%, 240px);
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: stretch;
+  flex-shrink: 0;
+  margin: 0 auto;
+}
 
 .choice {
   padding: 12px 15px;
@@ -119,9 +147,14 @@ body {
 /* Desktop: use the viewport instead of sizing both rows to their content.
    Leave enough room for controls on short screens; panels scroll internally. */
 @media (min-width: 681px) {
+  body {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    height: 100dvh;
+  }
   #container {
-    height: calc(100vh - 28px);
-    height: calc(100dvh - 28px);
+    flex: 1 1 0;
     min-height: 520px;
     grid-template-areas: "log game" "relay game" "relay post";
     grid-template-rows: 40% minmax(0, 1fr) 224px;
@@ -130,12 +163,6 @@ body {
   #game, #log-panel, #relay-panel, #post-panel { min-height: 0; }
   #game, #relay-panel, #post-panel { overflow-y: auto; }
   #game { margin-bottom: 10px; }
-  #choices[data-screen="title"] {
-    display: grid;
-    grid-template-columns: minmax(0, max-content);
-    justify-content: start;
-    justify-items: stretch;
-  }
   #post-send {
     font-size: .9em;
     padding: 8px;
@@ -170,14 +197,17 @@ body {
 /* On phones, let the game fit its content. Cap long scenes to the stable
    viewport so the post panel stays accessible without toolbar-driven jumps. */
 @media (max-width: 680px) {
+  #app-header { gap: 8px; padding: 6px 8px 8px; }
+  #game-title { font-size: 1rem; }
+  #nostr-connect { max-width: 45%; font-size: .8rem; padding: 6px 8px; }
   #container {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas: "game" "post" "log" "relay";
     --post-height: 166px;
-    --utility-space: 128px;
+    --utility-space: 192px;
     grid-template-rows: auto var(--post-height) auto auto;
     gap: 8px;
-    margin: 8px auto;
+    margin: 0 auto 8px;
     padding: 0 8px;
   }
   #game, #post-panel { min-height: 0; overflow-y: auto; padding: 10px 12px; }
@@ -185,11 +215,8 @@ body {
     max-height: max(260px, calc(100vh - var(--utility-space) - var(--post-height)));
     max-height: max(260px, calc(100svh - var(--utility-space) - var(--post-height)));
   }
-  #game h1 { font-size: 1.1rem; line-height: 1.3; }
-  #game h1 { margin-bottom: 8px; }
-  #choices[data-screen="title"] { margin-top: 8px; }
-  #nostr-status, .nostr-note { margin: 4px 0; }
-  .nostr-controls { padding-bottom: 5px; }
+  #choices[data-screen="title"] { width: min(100%, 280px); }
+  .nostr-note { margin: 4px 0; }
   #text { margin: .65em 0; font-size: 1.1em; }
   #choices .choice { width: 100%; }
   #game .choice, #post-send { padding: 8px 12px; min-height: 44px; }

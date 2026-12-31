@@ -5,16 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' wss:; img-src 'self' data:; frame-src https://nosskey.app; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Nostrゲームブック</title>
-  <link rel="stylesheet" href="novelgame.css?v=12">
+  <link rel="stylesheet" href="novelgame.css?v=15">
 </head>
 <body>
+  <header id="app-header">
+    <h1 id="game-title">Nostr GAME BOOK Vol.0 sample</h1>
+    <button id="nostr-connect" type="button" class="choice" disabled>Nostrログイン</button>
+  </header>
   <main id="container">
     <section id="game" aria-labelledby="game-title">
-      <h1 id="game-title">Nostr GAME BOOK Vol.0 sample</h1>
-      <div class="nostr-controls">
-        <button id="nostr-connect" type="button" class="choice" disabled>Nostrログイン</button>
-        <p id="nostr-status" role="status">未ログイン</p>
-      </div>
       <div id="text" aria-live="polite">読み込み中…</div>
       <div id="choices"></div>
       <noscript>ゲームを遊ぶにはJavaScriptを有効にしてください。</noscript>
@@ -41,6 +40,6 @@
       <ul id="relay-status" aria-label="リレー通信状態"></ul>
     </details>
   </main>
-  <script type="module" src="./JS/bootstrap.js?v=14"></script>
+  <script type="module" src="./JS/bootstrap.js?v=15"></script>
 </body>
 </html>
