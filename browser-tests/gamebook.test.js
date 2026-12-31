@@ -44,6 +44,29 @@ after(async () => {
 
 const click = (page, name) => page.getByRole("button", { name, exact: true }).click();
 
+async function assertHeaderAndCenteredMenu(page) {
+  const layout = await page.evaluate(() => {
+    const r = id => document.getElementById(id).getBoundingClientRect();
+    const game = r("game"), menu = r("choices"), header = r("app-header");
+    const title = r("game-title"), login = r("nostr-connect"), log = r("log-panel");
+    const centerX = rect => rect.left + rect.width / 2;
+    const centerY = rect => rect.top + rect.height / 2;
+    return {
+      external: !document.getElementById("game").contains(document.getElementById("nostr-connect")) &&
+        !document.getElementById("game").contains(document.getElementById("game-title")),
+      sameRow: Math.abs(centerY(title) - centerY(login)) <= 1 && title.right <= login.left,
+      headerAbove: header.bottom <= Math.min(game.top, log.top),
+      titleLeft: title.left - header.left <= 14,
+      loginRight: header.right - login.right <= 14,
+      menuCenteredX: Math.abs(centerX(game) - centerX(menu)) <= 1,
+      menuCenteredY: Math.abs(centerY(game) - centerY(menu)) <= 1,
+      noStatus: !document.getElementById("nostr-status"),
+    };
+  });
+  for (const [condition, passed] of Object.entries(layout)) assert.equal(passed, true, condition);
+}
+
+
 test("offline play, save on arrival, reload, mobile layout, safe log rendering", async () => {
   const page = await browser.newPage({ viewport: { width: 360, height: 740 } });
   try {
@@ -368,6 +391,7 @@ test("four-panel responsive layout and ordinary public note with safe retry", as
     const startButton = page.getByRole("button", { name: "ゲームスタート", exact: true });
     await startButton.waitFor();
     await page.waitForFunction(() => !document.getElementById("nostr-connect").disabled);
+    await assertHeaderAndCenteredMenu(page);
     const startBox = await startButton.boundingBox();
     const endingBox = await page.getByRole("button", { name: "エンディング一覧", exact: true }).boundingBox();
     const postBox = await page.locator("#post-send").boundingBox();
@@ -461,6 +485,8 @@ test("four-panel responsive layout and ordinary public note with safe retry", as
     assert.ok(sent.every(e => e.kind === 1 && e.pubkey === pubkey && e.content === content && e.tags.length === 0));
     await page.setViewportSize({ width: 360, height: 740 });
     await page.waitForFunction(() => !document.getElementById("log-panel").open && !document.getElementById("relay-panel").open);
+    await assertHeaderAndCenteredMenu(page);
+    assert.equal(await page.getByRole("button", { name: "Nostrアカウント管理", exact: true }).isVisible(), true);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     const mobile = await page.evaluate(() => {
       const r = id => document.getElementById(id).getBoundingClientRect();
