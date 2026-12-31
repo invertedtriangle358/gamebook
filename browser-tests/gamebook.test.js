@@ -751,3 +751,48 @@ test("game relay oversized messages are blocked before parsing without automatic
     assert.equal(limitedConnections,1);
   } finally { await page.close(); }
 });
+
+test("production adventure reaches and saves every ending offline", async () => {
+  const scenario = JSON.parse(await readFile(resolve(root, "scenario.json"), "utf8"));
+  // Breadth-first search gives one shortest playable route to each ending.
+  const routes = new Map([["start", []]]);
+  const queue = ["start"];
+  for (let i = 0; i < queue.length; i++) {
+    const id = queue[i];
+    for (const choice of scenario[id].choices ?? []) {
+      if (routes.has(choice.next)) continue;
+      routes.set(choice.next, [...routes.get(id), choice]);
+      queue.push(choice.next);
+    }
+  }
+  const endings = Object.entries(scenario).filter(([, scene]) => scene.end);
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  const errors = [], sockets = [];
+  try {
+    page.on("pageerror", error => errors.push(error.message));
+    page.on("websocket", socket => sockets.push(socket.url()));
+    await page.route("**/scenario.json", route => route.fulfill({
+      contentType: "application/json", body: JSON.stringify(scenario)
+    }));
+    await page.goto(base);
+    for (const [id] of endings) {
+      assert.ok(routes.has(id), `Unreachable ending: ${id}`);
+      await click(page, "ゲームスタート");
+      assert.equal(await page.locator("#text").textContent(), scenario.start.text);
+      for (const choice of routes.get(id)) {
+        await click(page, choice.label);
+        assert.equal(await page.locator("#text").textContent(), scenario[choice.next].text);
+      }
+      assert.equal(await page.getByRole("button", { name: "結果を公開投稿する" }).isDisabled(), true);
+      await click(page, "タイトルに戻る");
+    }
+    await page.reload();
+    await click(page, "エンディング一覧");
+    for (const [, scene] of endings) {
+      assert.equal(await page.locator("#choices").getByText(`✅ ${scene.end}`, { exact: true }).count(), 1);
+    }
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(sockets, []);
+  } finally { await page.close(); }
+});
