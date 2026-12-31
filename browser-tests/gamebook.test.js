@@ -432,6 +432,12 @@ test("four-panel responsive layout and ordinary public note with safe retry", as
         relayTop:r("relay-panel").top, relayBottom:r("relay-panel").bottom,
         viewport:innerHeight};
     });
+    const titleGap = await page.evaluate(() => {
+      const game = document.getElementById("game");
+      const last = document.getElementById("choices").lastElementChild;
+      return game.getBoundingClientRect().bottom - last.getBoundingClientRect().bottom;
+    });
+    assert.ok(titleGap >= 0 && titleGap <= 14, `empty space below title controls: ${titleGap}`);
     assert.ok(mobile.gameBottom <= mobile.postTop);
     assert.ok(mobile.postBottom <= mobile.logTop);
     assert.ok(mobile.relayTop > mobile.logTop);
@@ -461,7 +467,8 @@ test("four-panel responsive layout and ordinary public note with safe retry", as
       const height = id => document.getElementById(id).getBoundingClientRect().height;
       return {game:height("game"),post:height("post-panel"),log:height("log-panel"),relay:height("relay-panel")};
     });
-    assert.ok(Math.abs(mobile.gameHeight - shorter.game - 80) <= 1);
+    // A short title fits its content, regardless of the viewport height.
+    assert.ok(Math.abs(mobile.gameHeight - shorter.game) <= 1);
     assert.ok(Math.abs(mobile.postBottom - mobile.postTop - shorter.post) <= 1);
     assert.equal(shorter.log, shorter.relay);
     await page.setViewportSize({ width: 360, height: 740 });
@@ -472,6 +479,42 @@ test("four-panel responsive layout and ordinary public note with safe retry", as
     assert.equal(await page.locator("#relay-status").isVisible(), false);
     await page.setViewportSize({ width: 1200, height: 800 });
     await page.waitForFunction(() => document.getElementById("log-panel").open && document.getElementById("relay-panel").open);
+  } finally { await page.close(); }
+});
+
+test("mobile game hugs short content and scrolls long scenes without resizing the post panel", async () => {
+  const page = await browser.newPage({ viewport: { width: 360, height: 740 } });
+  try {
+    const scenario = JSON.parse(fixture);
+    scenario.start.text = Array.from({ length: 60 }, (_, i) => `物語の本文 ${i + 1}`).join("\n");
+    await page.route("**/scenario.json", route => route.fulfill({ contentType: "application/json", body: JSON.stringify(scenario) }));
+    await page.goto(base);
+    await page.waitForFunction(() => !document.getElementById("nostr-connect").disabled);
+    const geometry = () => page.evaluate(() => {
+      const game = document.getElementById("game");
+      const post = document.getElementById("post-panel");
+      return {
+        gameHeight: game.getBoundingClientRect().height,
+        gameScroll: game.scrollHeight - game.clientHeight,
+        gap: post.getBoundingClientRect().top - game.getBoundingClientRect().bottom,
+        postHeight: post.getBoundingClientRect().height
+      };
+    });
+    const title = await geometry();
+    assert.ok(title.gameScroll <= 1);
+    await click(page, "ゲームスタート");
+    const long = await geometry();
+    assert.ok(long.gameHeight > title.gameHeight);
+    assert.ok(long.gameScroll > 0);
+    assert.equal(long.postHeight, title.postHeight);
+    assert.equal(long.gap, 8);
+    // The last choice remains reachable by scrolling within the game.
+    await click(page, "左の道");
+    const short = await geometry();
+    assert.ok(short.gameHeight < long.gameHeight);
+    assert.ok(short.gameScroll <= 1);
+    assert.equal(short.postHeight, title.postHeight);
+    assert.equal(short.gap, 8);
   } finally { await page.close(); }
 });
 
