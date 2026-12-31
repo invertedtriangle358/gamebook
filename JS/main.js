@@ -1,8 +1,9 @@
 import { loadScenario } from "./scenario.js";
-import { createEndingStore, ENDING_KEY_PREFIX } from "./storage.js?v=8";
-import { createNostrClient, createRelaySession, MAX_NOTE_LENGTH } from "./relay.js?v=8";
-import { createLogin, safeAuthError } from "./auth.js";
+import { createEndingStore, ENDING_KEY_PREFIX } from "./storage.js?v=10";
+import { createNostrClient, createRelaySession, MAX_NOTE_LENGTH } from "./relay.js?v=10";
+import { createLogin, safeAuthError } from "./auth.js?v=10";
 import { log } from "./logger.js";
+import { renderGame } from "./game-view.js";
 
 const textEl = document.getElementById("text");
 const choicesEl = document.getElementById("choices");
@@ -33,6 +34,11 @@ const hasWriteRelay = () => relayList.entries.some(entry => entry.write);
 const connectionPhases = new Map();
 let relaySession, sessionUrls = "";
 let pageSuspended = false;
+let discoveryController;
+function cancelDiscovery() {
+  discoveryController?.abort();
+  discoveryController = undefined;
+}
 function closeRelaySession() {
   relaySession?.close();
   relaySession = undefined;
@@ -42,78 +48,24 @@ function closeRelaySession() {
 function useRelaySession(token) {
   const urls = relayList.entries.map(entry => entry.url);
   const key = JSON.stringify([...urls].sort());
-  if (relaySession && key === sessionUrls) return;
+  if (relaySession && key === sessionUrls && ![...connectionPhases.values()].includes("blocked")) return;
   closeRelaySession();
   sessionUrls = key;
   relaySession = createRelaySession(urls, {
     onProgress: (url, phase) => {
       if (generation !== token) return;
       connectionPhases.set(url, phase);
+      if (phase === "blocked") writeLog(new URL(url).host + ": 受信制限を超えたため切断しました。");
       updateRelayPanel();
     }
   });
 }
 let screen = { type: "loading" };
 
-function addButton(label, action, disabled = false) {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.textContent = label;
-  button.className = "choice";
-  button.disabled = disabled;
-  button.addEventListener("click", action);
-  choicesEl.append(button);
-  return button;
-}
-
 function render() {
-  choicesEl.replaceChildren();
-  choicesEl.dataset.screen = screen.type;
-  textEl.hidden = screen.type === "title";
-  if (screen.type === "loading") {
-    textEl.textContent = "読み込み中…";
-  } else if (screen.type === "error") {
-    textEl.textContent = "シナリオを読み込めませんでした。";
-    addButton("再試行", initialize);
-  } else if (screen.type === "title") {
-    textEl.textContent = "";
-    addButton("ゲームスタート", () => showScene("start"));
-    addButton("エンディング一覧", () => navigate({ type: "endings" }));
-    addButton("リセット", resetEndings, loginBusy || sending || refreshing);
-  } else if (screen.type === "endings") {
-    textEl.textContent = "エンディング一覧";
-    for (const scene of scenes.values()) {
-      if (!scene.end) continue;
-      const row = document.createElement("div");
-      const local = store.has(scene.id);
-      const remote = remoteEndings.has(scene.id);
-      row.textContent = local || remote ? `✅ ${scene.end}（${local && remote ? "端末・Nostr" : local ? "端末" : "Nostr"}）` : "❌ ???";
-      choicesEl.append(row);
-    }
-    addButton("タイトルに戻る", showTitle);
-  } else {
-    const scene = scenes.get(screen.id);
-    textEl.textContent = scene.text;
-    if (scene.end) {
-      const published = remoteEndings.has(scene.id);
-      addButton(published ? "送信済み" : sending && !sendingNote ? "送信中…" : "結果を公開投稿する",
-        () => publishResult(scene), !account || !canSign || !hasWriteRelay() || loginBusy || refreshing || sending || published);
-      if (!account || !canSign || !hasWriteRelay()) {
-        const note = document.createElement("p");
-        note.textContent = account ? (canSign ? "投稿先のリレーがありません。" : "見るだけのログインでは投稿できません。") : "Nostrにログインすると結果を共有できます。クリア記録はこの端末に保存されます。";
-        choicesEl.append(note);
-      }
-      if (account && canSign && hasWriteRelay() && !published) {
-        const notice = document.createElement("p");
-        notice.className = "nostr-note";
-        notice.textContent = "投稿はリレーに送信され、外部に公開されます。";
-        choicesEl.append(notice);
-      }
-      addButton("タイトルに戻る", showTitle);
-    } else {
-      for (const choice of scene.choices) addButton(choice.label, () => showScene(choice.next));
-    }
-  }
+  renderGame({ textEl, choicesEl, screen, scenes, store, remoteEndings, account, canSign,
+    hasWriteRelay: hasWriteRelay(), loginBusy, refreshing, sending, sendingNote,
+    initialize, showScene, navigate, resetEndings, showTitle, publishResult });
   updateNostrControls();
 }
 
@@ -142,7 +94,7 @@ function updateRelayPanel() {
     marker.textContent = read && write ? " 読み書き" : write ? " 書き込み" : " 読み取り";
     item.append(marker);
     const status = document.createElement("span");
-    status.textContent = { connecting: "接続中…", connected: "接続済み", reconnecting: "再接続待ち", closed: "切断済み" }[phase] ?? "未接続";
+    status.textContent = { connecting: "接続中…", connected: "接続済み", reconnecting: "再接続待ち", blocked: "受信制限・切断", closed: "切断済み" }[phase] ?? "未接続";
     if (phase) item.dataset.phase = phase;
     item.append(status);
     relayStatus.append(item);
@@ -194,10 +146,12 @@ async function refreshHistory() {
   if (!account || refreshing || sending || pageSuspended) return;
   const identity = account, token = generation;
   refreshing = true;
+  const controller = new AbortController();
+  discoveryController = controller;
   writeLog("リレー情報を取得中…");
   render();
   try {
-    const discovered = await nostr.fetchRelayList(identity);
+    const discovered = await nostr.fetchRelayList(identity, { signal: controller.signal });
     if (token !== generation) return;
     if (discovered.source === "nip65" || relayList.source !== "nip65") {
       // Retain a previously verified newer list on a temporary discovery failure.
@@ -216,21 +170,25 @@ async function refreshHistory() {
     writeLog(`本人のリレーリスト: ${relayList.entries.length} 件${relayList.truncated ? "（取得上限あり）" : ""}`);
     if (canSign && !hasWriteRelay()) writeLog("投稿先の書き込み可能なリレーがありません。");
     useRelaySession(token);
-    writeLog("履歴取得中…");
+    const targetUrls = writeUrls();
+    const connectOnlyUrls = relayList.entries.filter(entry => !entry.write).map(entry => entry.url);
+    if (targetUrls.length) writeLog("履歴取得中…");
+    else writeLog("履歴を取得できる書き込みリレーがありません。");
     render();
     const result = await nostr.history(identity, scenes, {
-      targetUrls: relayList.entries.map(entry => entry.url), session: relaySession });
+      targetUrls, connectOnlyUrls, session: relaySession });
     if (token !== generation) return;
     // Retain valid records already read, including partial responses.
     for (const ending of result.endings) remoteEndings.add(ending);
     logRelayResults(result.results);
-    writeLog(`履歴読込: 履歴 ${result.success}/${result.total} 完了・${result.partial} 部分取得、${result.endings.size} 件`);
+    if (result.total) writeLog(`履歴読込: 履歴 ${result.success}/${result.total} 完了・${result.partial} 部分取得、${result.endings.size} 件`);
     if (result.total && !result.success && !result.partial) writeLog("リレーから履歴を取得できませんでした。ゲームは続けられます。");
   } catch {
     if (token === generation) {
       writeLog("履歴取得に失敗しました。再取得できます。");
     }
   } finally {
+    if (discoveryController === controller) discoveryController = undefined;
     if (token === generation) { refreshing = false; render(); }
   }
 }
@@ -240,10 +198,12 @@ function sessionChanged(session) {
   const changed = account !== identity || method !== session.method || canSign !== session.canSign;
   if (!changed) return;
   generation++;
+  cancelDiscovery();
   closeRelaySession();
   // Drafts belong to this login session, not to the next account.
   postText.value = "";
   nostr.clearNoteRetry();
+  nostr.clearResultRetries();
   account = identity;
   if (account) writeLog("Nostrにログインしました。");
   else writeLog("Nostrからログアウトしました。");
@@ -264,7 +224,7 @@ async function openLogin() {
   render();
   try {
     if (!login) {
-      login = await createLogin();
+      login = await createLogin(undefined, writeLog);
       login.session.subscribe(sessionChanged);
     }
     if (account) await login.openAccount();
@@ -277,6 +237,14 @@ async function openLogin() {
   }
 }
 
+function publicationOptions(identity, token) {
+  return {
+    isCurrent: () => token === generation && account === identity && canSign,
+    signerTimeout: method === "nip46" ? 300000 : 90000,
+    targetUrls: writeUrls(), session: relaySession
+  };
+}
+
 async function publishResult(scene) {
   if (!account || !canSign || !hasWriteRelay() || sending || refreshing || loginBusy || remoteEndings.has(scene.id)) return;
   const identity = account, token = generation;
@@ -284,11 +252,7 @@ async function publishResult(scene) {
   writeLog("結果投稿中…");
   render();
   try {
-    const result = await nostr.publish(login, identity, scene, {
-      isCurrent: () => token === generation && account === identity && canSign,
-      signerTimeout: method === "nip46" ? 300000 : 90000,
-      targetUrls: writeUrls(), session: relaySession
-    });
+    const result = await nostr.publish(login, identity, scene, publicationOptions(identity, token));
     if (token !== generation) return;
     if (result.success > 0) remoteEndings.add(scene.id);
     logRelayResults(result.results);
@@ -314,11 +278,7 @@ async function publishNote() {
   writeLog("通常投稿中…");
   render();
   try {
-    const result = await nostr.publishNote(login, identity, content, {
-      isCurrent: () => token === generation && account === identity && canSign,
-      signerTimeout: method === "nip46" ? 300000 : 90000,
-      targetUrls: writeUrls(), session: relaySession
-    });
+    const result = await nostr.publishNote(login, identity, content, publicationOptions(identity, token));
     if (token !== generation) return;
     logRelayResults(result.results);
     const communication = `投稿受理 ${result.success}/${result.total}`;
@@ -359,6 +319,7 @@ async function initialize() {
 window.addEventListener("pagehide", () => {
   pageSuspended = true;
   generation++;
+  cancelDiscovery();
   closeRelaySession();
   refreshing = false;
 });

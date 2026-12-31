@@ -20,6 +20,10 @@ let server, browser, base;
 before(async () => {
   server = createServer(async (req, res) => {
     const pathname = new URL(req.url, "http://localhost").pathname;
+    if (pathname === "/embed-test") {
+      res.writeHead(200, { "Content-Type": "text/html" }).end('<iframe src="/index.html"></iframe>');
+      return;
+    }
     const path = resolve(root, "." + (pathname === "/" ? "/index.html" : pathname));
     if (!path.startsWith(root + sep)) { res.writeHead(403).end(); return; }
     try {
@@ -434,9 +438,9 @@ test("login discovers NIP-65 relays, queries selected list, publishes only to wr
     await page.goto(base);
     await click(page,"Nostrログイン");
     await click(page,"ブラウザー拡張機能");
-    await page.getByText(/履歴 3\/3 完了/).first().waitFor();
+    await page.getByText(/履歴 2\/2 完了/).first().waitFor();
     assert.deepEqual(queries.filter(([,kind])=>kind===1).map(([host])=>host).sort(),
-      ["both.example","reader.example","writer.example"]);
+      ["both.example","writer.example"]);
     assert.equal(await page.locator("#relay-status li").count(),3);
     assert.equal(await page.locator('#relay-status li[data-phase="connected"]').count(),3);
     assert.equal(closed.length,0);
@@ -492,5 +496,64 @@ test("no signed NIP-65 list means no fallback history or publication", async () 
     await page.locator("#post-text").fill("hello");
     assert.equal(await page.locator("#post-send").isDisabled(), true);
     assert.equal(await page.locator("#post-panel").getByText(/リレー情報を取得中|リレーが見つかりません/).count(), 0);
+  } finally { await page.close(); }
+});
+
+test("same- and cross-origin embedded pages do not initialize game, signer or relays", async () => {
+  const parentServer = createServer((req,res) => {
+    res.writeHead(200, {"Content-Type":"text/html"}).end(`<iframe src="${base}"></iframe>`);
+  });
+  await new Promise(resolve=>parentServer.listen(0,"127.0.0.1",resolve));
+  const parent = `http://127.0.0.1:${parentServer.address().port}/`;
+  const page = await browser.newPage();
+  const requests = [];
+  try {
+    page.on("request", req=>requests.push(req.url()));
+    for (const url of [base + "embed-test", parent]) {
+      await page.goto(url);
+      const embedded = page.frameLocator("iframe");
+      await embedded.getByText(/埋め込み画面では遊べません/).waitFor({timeout:5000});
+      assert.equal(await embedded.locator("#nostr-connect").count(),0);
+      assert.equal(await embedded.locator("#post-send").count(),0);
+    }
+    assert.ok(!requests.some(url=>url.includes("/scenario.json") || url.includes("/JS/main.js") || url.includes("/vendor/keytten.js")));
+  } finally {
+    await page.close();
+    await new Promise(resolve=>parentServer.close(resolve));
+  }
+});
+
+test("game relay oversized messages are blocked before parsing without automatic reconnect", async () => {
+  const page=await browser.newPage();
+  const list=finalizeEvent({kind:10002,created_at:1700000100,content:"",tags:[["r","wss://limited.example"],["r","wss://healthy.example"]]},secret);
+  let limitedConnections=0;
+  try {
+    await page.exposeFunction("testPublicKey",()=>pubkey);
+    await page.exposeFunction("testSign",event=>finalizeEvent(event,secret));
+    await page.addInitScript(()=>{window.nostr={getPublicKey:()=>window.testPublicKey(),signEvent:event=>window.testSign(event)};});
+    await page.routeWebSocket(/wss:\/\//,ws=>{
+      const host=new URL(ws.url()).hostname;
+      if(host==="limited.example") limitedConnections++;
+      ws.onMessage(message=>{
+        const event=JSON.parse(message);
+        if(event[0]==="REQ"){
+          if(event[2].kinds.includes(10002)) ws.send(JSON.stringify(["EVENT",event[1],list]));
+          if(host==="limited.example") ws.send("x".repeat(256*1024+1));
+          else ws.send(JSON.stringify(["EOSE",event[1]]));
+        }
+        if(event[0]==="EVENT" && host==="healthy.example") ws.send(JSON.stringify(["OK",event[1].id,true,""]));
+      });
+    });
+    await page.goto(base);
+    await click(page,"Nostrログイン");
+    await click(page,"ブラウザー拡張機能");
+    await page.locator("#log").getByText(/受信制限を超えたため切断/).waitFor();
+    await page.locator("#log").getByText(/履歴 1\/2 完了/).waitFor();
+    assert.equal(await page.locator('#relay-status li[data-phase="blocked"]').count(),1);
+    await page.locator("#post-text").fill("test");
+    await page.locator("#post-send").click();
+    await page.locator("#log").getByText(/投稿しました（投稿受理 1\/2）/).waitFor();
+    await page.waitForTimeout(3200);
+    assert.equal(limitedConnections,1);
   } finally { await page.close(); }
 });

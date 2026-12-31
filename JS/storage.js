@@ -2,7 +2,8 @@ import { endingIds, legacyEndingId } from "./scenario.js";
 
 export const SAVE_KEY = "nostr-gamebook:vol0:endings:v1";
 export const ENDING_KEY_PREFIX = "nostr-gamebook:vol0:ending:v2:";
-export const LEGACY_KEY = "endings";
+const LEGACY_KEY = "endings";
+export const LEGACY_IMPORTED_KEY = "nostr-gamebook:vol0:legacy-imported:v1";
 export const endingKey = id => ENDING_KEY_PREFIX + encodeURIComponent(id);
 
 export function createEndingStore(scenes, storage, onError = () => {}) {
@@ -20,20 +21,23 @@ export function createEndingStore(scenes, storage, onError = () => {}) {
       // One independent key per achievement: concurrent tabs cannot overwrite
       // a different ending, even if they save at exactly the same time.
       storage.setItem(endingKey(id), "1");
-    } catch { warn(); }
+      return true;
+    } catch { warn(); return false; }
   }
 
   try {
     if (!storage) throw new Error("Storage unavailable");
     const current = storage.getItem(SAVE_KEY);
-    const raw = current ?? storage.getItem(LEGACY_KEY);
+    const raw = current ?? (storage.getItem(LEGACY_IMPORTED_KEY) === "1" ? null : storage.getItem(LEGACY_KEY));
     if (raw !== null) {
       const values = JSON.parse(raw);
       if (!Array.isArray(values)) throw new Error("Invalid save");
+      let saved = true;
       for (const value of values) {
         const id = current === null ? legacyEndingId(scenes, value) : value;
-        if (known.has(id)) { unlocked.add(id); persist(id); }
+        if (known.has(id)) { unlocked.add(id); saved = persist(id) && saved; }
       }
+      if (saved) storage.setItem(LEGACY_IMPORTED_KEY, "1");
     }
   } catch { warn(); }
 
@@ -62,9 +66,10 @@ export function createEndingStore(scenes, storage, onError = () => {}) {
       unlocked.clear();
       if (!storage) return true; // memory-only session
       try {
-        // Remove legacy data first so reloading cannot migrate it back.
+        // Never delete the generic historical key; other apps may share it.
+        // A namespaced marker prevents it from restoring cleared achievements.
+        storage.setItem(LEGACY_IMPORTED_KEY, "1");
         storage.removeItem(SAVE_KEY);
-        storage.removeItem(LEGACY_KEY);
         // Include obsolete scene IDs without touching unrelated app/login keys.
         for (let i = storage.length - 1; i >= 0; i--) {
           const key = storage.key(i);

@@ -1,4 +1,6 @@
 import { legacyEndingId } from "./scenario.js";
+import { boundedWebSocket, CONNECT_TIMEOUT } from "./relay-transport.js";
+export { createRelaySession } from "./relay-session.js";
 
 export const GAME_ID = "invertedtriangle358/gamebook/vol0";
 // Bootstrap endpoints are used only to discover signed NIP-65 lists.
@@ -10,7 +12,6 @@ export const DISCOVERY_URLS = Object.freeze([
   "wss://purplepag.es"
 ]);
 export const MAX_USER_RELAYS = 16;
-const CONNECT_TIMEOUT = 5000;
 const READ_TIMEOUT = 5000;
 const PUBLISH_TIMEOUT = 5000;
 const SIGNER_TIMEOUT = 90000;
@@ -27,14 +28,15 @@ function normalizeRelayUrl(value) {
     const host = url.hostname.toLowerCase();
     if (url.protocol !== "wss:" || url.username || url.password || url.search || url.hash ||
         !host.includes(".") || host.endsWith(".") || /^[0-9.]+$/.test(host) ||
-        host.includes(":") || /(?:^|\.)(?:localhost|local|internal|lan|home\.arpa)$/.test(host)) return;
+        host.includes(":") || /(?:^|\.)(?:localhost|local|localdomain|internal|intranet|lan|home|home\.arpa)$/.test(host)) return;
     return url.pathname === "/" ? url.origin : url.href;
   } catch { return; }
 }
 
 export function readRelayList(event, pubkey, verifyEvent) {
   if (event?.kind !== 10002 || event.pubkey !== pubkey ||
-      !Number.isSafeInteger(event.created_at) || !Array.isArray(event.tags)) return;
+      !Number.isSafeInteger(event.created_at) || event.created_at < 0 ||
+      event.created_at > Math.floor(Date.now() / 1000) + 600 || !Array.isArray(event.tags)) return;
   // Drop any cached verification marker before validating the actual fields.
   try { event = signedFields(event); if (!verifyEvent(event)) return; } catch { return; }
   const entries = new Map();
@@ -114,6 +116,7 @@ function signedFields(event) {
 // Classify untrusted relay errors; never display the raw remote message.
 function failureReason(error) {
   const message = String(error?.message ?? error ?? "").toLowerCase();
+  if (/receive limit/.test(message)) return "受信制限";
   if (/timeout|timed out/.test(message)) return "タイムアウト";
   if (/auth|required.*auth/.test(message)) return "認証が必要";
   if (/rate.limit|too many/.test(message)) return "レート制限";
@@ -122,118 +125,33 @@ function failureReason(error) {
   return "通信・リレー応答エラー";
 }
 
-// One session owns the account's selected sockets. Discovery still uses
-// short-lived connections; history and publishing share these sockets.
-export function createRelaySession(targetUrls, { onProgress, retryBase = 3000 } = {}) {
-  const entries = new Map(targetUrls.map(url => [url, { url, attempts: 0 }]));
-  let active = true;
-  function report(entry, phase) {
-    if (active) onProgress?.(entry.url, phase);
-  }
-  function clearRetry(entry) {
-    clearTimeout(entry.timer);
-    entry.timer = undefined;
-  }
-  function retire(entry, relay) {
-    if (entry.relay !== relay) return;
-    entry.relay = undefined;
-    entry.promise = undefined;
-    entry.ready = false;
-    entry.abort?.abort();
-    entry.abort = undefined;
-    relay.onclose = null;
-    relay.close();
-  }
-  function retry(entry, Relay) {
-    if (!active || entry.timer) return;
-    report(entry, "reconnecting");
-    const ms = Math.min(60000, retryBase * 2 ** Math.min(entry.attempts++, 5));
-    entry.timer = setTimeout(() => {
-      entry.timer = undefined;
-      if (active) void ensure(entry, Relay).catch(() => {});
-    }, ms);
-  }
-  async function ensure(entry, Relay) {
-    if (!active) throw new Error("relay session closed");
-    if (entry.ready && entry.relay?.connected !== false) return entry.relay;
-    if (entry.promise) return entry.promise;
-    clearRetry(entry);
-    if (entry.relay) retire(entry, entry.relay);
-    const relay = new Relay(entry.url, { enableReconnect: false, enablePing: false });
-    const abort = new AbortController();
-    entry.relay = relay;
-    relay.onnotice = () => {};
-    entry.abort = abort;
-    report(entry, "connecting");
-    relay.onclose = () => {
-      if (entry.relay !== relay) return;
-      retire(entry, relay);
-      retry(entry, Relay);
-    };
-    const promise = (async () => {
-      try {
-        await Promise.resolve().then(() => {
-          if (!active || entry.relay !== relay) throw new Error("relay session closed");
-          return relay.connect({ timeout: CONNECT_TIMEOUT, abort: abort.signal });
-        });
-        if (!active || entry.relay !== relay) throw new Error("relay session closed");
-        entry.ready = true;
-        entry.attempts = 0;
-        report(entry, "connected");
-        return relay;
-      } catch (error) {
-        if (entry.relay === relay) {
-          retire(entry, relay);
-          retry(entry, Relay);
-        }
-        throw error;
-      } finally {
-        if (entry.relay === relay) entry.promise = undefined;
-      }
-    })();
-    entry.promise = promise;
-    return promise;
-  }
-  return {
-    async run(url, Relay, task) {
-      const entry = entries.get(url);
-      if (!active || !entry) throw new Error("relay session closed or relay not selected");
-      const relay = await ensure(entry, Relay);
-      if (!active || entry.relay !== relay) throw new Error("relay session closed");
-      return task(relay);
-    },
-    close() {
-      if (!active) return;
-      active = false;
-      for (const entry of entries.values()) {
-        clearRetry(entry);
-        if (entry.relay) retire(entry, entry.relay);
-      }
-      entries.clear();
-    }
-  };
-}
-
 export function createNostrClient({ loadLibrary = () => import("./vendor/nostr.js"), urls = [], discoveryUrls = urls.length ? urls : DISCOVERY_URLS } = {}) {
   // Keep signed events in memory after an unacknowledged publish. A retry
   // must use the exact same ID, since a relay may have stored the first event.
   const pending = new Map();
   // Only one unsent free-form draft is cached; game results have separate keys.
   let pendingNote;
-  async function withRelay(url, Relay, task, onProgress) {
-    const relay = new Relay(url, { enableReconnect: false, enablePing: false });
+  async function withRelay(url, Relay, task, onProgress, signal) {
+    if (signal?.aborted) throw new Error("operation aborted");
+    const relay = new Relay(url, { enableReconnect: false, enablePing: false,
+      websocketImplementation: boundedWebSocket() });
+    relay.onnotice = () => {};
+    const abort = () => relay.close();
+    signal?.addEventListener("abort", abort, { once: true });
     try {
       onProgress?.(url, "connecting");
-      await relay.connect({ timeout: CONNECT_TIMEOUT });
+      await relay.connect({ timeout: CONNECT_TIMEOUT, abort: signal });
+      if (signal?.aborted) throw new Error("operation aborted");
       onProgress?.(url, "connected");
       return await task(relay);
     } finally {
+      signal?.removeEventListener("abort", abort);
       relay.close();
       onProgress?.(url, "closed");
     }
   }
 
-  async function fetchRelayList(pubkey, { onProgress } = {}) {
+  async function fetchRelayList(pubkey, { onProgress, signal } = {}) {
     if (!isPubkey(pubkey)) throw new Error("公開鍵が不正です。");
     const { Relay, verifyEvent } = await loadLibrary();
     const results = await Promise.all(discoveryUrls.map(async url => {
@@ -262,7 +180,7 @@ export function createNostrClient({ loadLibrary = () => import("./vendor/nostr.j
             });
             if (done) sub.close();
           } catch { finish(); }
-        }), onProgress);
+        }), onProgress, signal);
       } catch { return undefined; }
     }));
     const latest = results.reduce((best, candidate) => newerList(candidate, best) ? candidate : best, undefined);
@@ -303,9 +221,11 @@ export function createNostrClient({ loadLibrary = () => import("./vendor/nostr.j
     });
   }
 
-  async function history(pubkey, scenes, { onProgress, targetUrls = urls, session } = {}) {
+  async function history(pubkey, scenes, { onProgress, targetUrls = urls, connectOnlyUrls = [], session } = {}) {
     if (!isPubkey(pubkey)) throw new Error("公開鍵が不正です。");
     const { Relay } = await loadLibrary();
+    // Keep read-only relays connected without querying our own posts there.
+    const connectOnly = session ? Promise.allSettled(connectOnlyUrls.map(url => session.run(url, Relay, () => {}))) : Promise.resolve();
     const results = await Promise.all(targetUrls.map(async url => {
       try {
         return { url, ...(await (session ? session.run(url, Relay, relay => getHistory(relay, pubkey, scenes)) : withRelay(url, Relay, relay => getHistory(relay, pubkey, scenes), onProgress))) };
@@ -313,6 +233,7 @@ export function createNostrClient({ loadLibrary = () => import("./vendor/nostr.j
         return { url, status: "failed", reason: "接続失敗: " + failureReason(error), endings: new Set(), count: 0 };
       }
     }));
+    await connectOnly;
     const endings = new Set(results.flatMap(result => [...result.endings]));
     return { pubkey, endings, results, success: results.filter(r => r.status === "success").length,
       partial: results.filter(r => r.status === "partial").length, total: targetUrls.length };
@@ -382,6 +303,7 @@ export function createNostrClient({ loadLibrary = () => import("./vendor/nostr.j
     publishNote(signer, pubkey, content, options) {
       return publishTemplate(signer, pubkey, makeNoteEvent(content), JSON.stringify([pubkey, content]), true, options);
     },
-    clearNoteRetry() { pendingNote = undefined; }
+    clearNoteRetry() { pendingNote = undefined; },
+    clearResultRetries() { pending.clear(); }
   };
 }

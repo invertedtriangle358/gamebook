@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { validateScenario, loadScenario, endingIds, legacyEndingId } from "../JS/scenario.js";
-import { createEndingStore, SAVE_KEY, endingKey } from "../JS/storage.js";
+import { createEndingStore, SAVE_KEY, LEGACY_IMPORTED_KEY, endingKey } from "../JS/storage.js";
 import { GAME_ID, makeResultEvent, readEnding, createNostrClient } from "../JS/relay.js";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
 
@@ -218,7 +218,7 @@ test("NIP-65 signed list normalizes endpoints, combines modes and rejects unsafe
   const tags = [["r","wss://one.example/","read"],["r","wss://ONE.example","write"],
     ["r","wss://two.example/path","write"],["r","wss://read.example","read"],
     ["r","ws://insecure.example"],["r","wss://127.0.0.1"],["r","wss://localhost"],
-    ["r","wss://host.local"],["r","wss://user:secret@bad.example"],
+    ["r","wss://host.local"],["r","wss://host.intranet"],["r","wss://user:secret@bad.example"],
     ["r","wss://bad.example?q=secret"],["r","wss://bad.example","other"]];
   const event = sign({kind:10002,created_at:100,tags,content:""});
   assert.deepEqual(readRelayList(event,pubkey,verifyEvent).entries,[
@@ -229,6 +229,8 @@ test("NIP-65 signed list normalizes endpoints, combines modes and rejects unsafe
   assert.equal(readRelayList(event,"0".repeat(64),verifyEvent),undefined);
   const invalid = {...event, sig:"0".repeat(128)};
   assert.equal(readRelayList(invalid,pubkey,verifyEvent),undefined);
+  const future=sign({kind:10002,created_at:Math.floor(Date.now()/1000)+601,tags,content:""});
+  assert.equal(readRelayList(future,pubkey,verifyEvent),undefined);
   const large = sign({kind:10002,created_at:100,content:"",tags:Array.from({length:20},(_,i)=>["r",`wss://relay${i}.example`])});
   assert.equal(readRelayList(large,pubkey,verifyEvent).entries.length,MAX_USER_RELAYS);
   assert.equal(readRelayList(large,pubkey,verifyEvent).truncated,true);
@@ -317,8 +319,65 @@ test("reset clears current, obsolete and migrated endings without touching unrel
   for (const id of ["swim","bridge","obsolete"]) assert.equal(storage.getItem(endingKey(id)), null);
   assert.equal(b.has("swim"), false);
   assert.equal(storage.getItem(SAVE_KEY), null);
-  assert.equal(storage.getItem("endings"), null);
+  assert.equal(storage.getItem("endings"), JSON.stringify([raw.bridge.end]));
+  assert.equal(storage.getItem(LEGACY_IMPORTED_KEY), "1");
   assert.equal(storage.getItem("keytten:login"), "keep");
   assert.equal(createEndingStore(scenes, storage).has("swim"), false);
   assert.equal(a.unlock("swim"), true);
+});
+
+test("generic legacy storage is migrated once but never deleted or restored after reset", () => {
+  const legacy = JSON.stringify([raw.swim.end, "other app data"]);
+  const storage = memory({ endings: legacy });
+  const store = createEndingStore(scenes, storage);
+  assert.equal(store.has("swim"), true);
+  assert.equal(store.reset(), true);
+  assert.equal(storage.getItem("endings"), legacy);
+  assert.equal(createEndingStore(scenes, storage).has("swim"), false);
+});
+
+test("receive budget rejects oversized, binary and excessive messages and refills", async () => {
+  const { createReceiveBudget, MAX_MESSAGE_LENGTH } = await import("../JS/relay-transport.js");
+  let now = 0;
+  const frame = createReceiveBudget(() => now);
+  assert.equal(frame(new Uint8Array(1)), false);
+  assert.equal(frame("x".repeat(MAX_MESSAGE_LENGTH + 1)), false);
+  for (let i=0;i<128;i++) assert.equal(frame("x"), true);
+  assert.equal(frame("x"), false);
+  now += 1000;
+  assert.equal(frame("x"), true);
+  const data = createReceiveBudget(() => now);
+  for (let i=0;i<8;i++) assert.equal(data("x".repeat(MAX_MESSAGE_LENGTH)), true);
+  assert.equal(data("x"), false);
+  now += 1000;
+  assert.equal(data("x"), true);
+});
+
+test("relay discovery abort closes in-flight connections", async () => {
+  const controller = new AbortController();
+  let closed = 0, subscribed = 0;
+  class FakeRelay {
+    async connect() {}
+    close() { closed++; this.handlers?.onclose(); }
+    subscribe(filters, handlers) { subscribed++; this.handlers = handlers; return {close(){}}; }
+  }
+  const client=createNostrClient({discoveryUrls:["one","two"],loadLibrary:async()=>({Relay:FakeRelay,verifyEvent:()=>true})});
+  const operation=client.fetchRelayList(pubkey,{signal:controller.signal});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(subscribed,2);
+  controller.abort();
+  assert.deepEqual(await operation,{source:"none",entries:[]});
+  assert.ok(closed>=2);
+});
+
+test("Keytten warning adapter emits only allowlisted fixed messages", async () => {
+  const { createLogin } = await import("../JS/auth.js");
+  const warnings=[];
+  const options=await createLogin(async()=>({createKeytten:opts=>opts}),message=>warnings.push(message));
+  options.logger.warn("nip46_session_client_key_unprotected",{secret:"TEST_SECRET"});
+  options.logger.warn("TEST_SECRET");
+  options.logger.error("TEST_SECRET");
+  assert.equal(warnings.length,1);
+  assert.match(warnings[0],/暗号化されず/);
+  assert.ok(!warnings[0].includes("TEST_SECRET"));
 });
