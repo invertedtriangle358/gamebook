@@ -20,7 +20,8 @@ const postCount = document.getElementById("post-count");
 const writeLog = msg => log(msg, logEl);
 const nostr = createNostrClient();
 
-let scenes, store, login, account, method;
+let scenes, store, login, account;
+let method = null;
 let canSign = false;
 let remoteEndings = new Set();
 let loginBusy = false;
@@ -71,7 +72,7 @@ function render() {
 
 function updateNostrControls() {
   nostrButton.disabled = !scenes || loginBusy || sending;
-  nostrButton.textContent = loginBusy ? "ログイン画面…" : account ? "Nostrアカウント管理" : "Nostrログイン";
+  nostrButton.textContent = loginBusy ? "ログイン処理中…" : account ? "Nostrアカウント管理" : "Nostrログイン";
   nostrStatus.textContent = account ? `ログイン済み（${canSign ? method : "閲覧のみ"}）` : "未ログイン（ゲームはそのまま遊べます）";
   refreshButton.hidden = !account;
   refreshButton.disabled = refreshing || sending || loginBusy;
@@ -126,7 +127,7 @@ function showTitle() { navigate({ type: "title" }); }
 
 function resetEndings() {
   if (loginBusy || sending || refreshing) return;
-  if (!window.confirm("すべてのクリアデータを削除し初期状態にしますか\n（Nostrに公開済みの記録は削除されません）")) return;
+  if (!window.confirm("すべてのクリアデータを削除し初期状態にしますか？\n（Nostrに公開済みの記録は削除されません）")) return;
   writeLog(store.reset() ? "端末のクリアデータをリセットしました。" : "クリアデータの削除に失敗しました。");
   showTitle();
 }
@@ -217,18 +218,40 @@ function sessionChanged(session) {
   if (account) void refreshHistory();
 }
 
+async function ensureLogin() {
+  if (!login) {
+    login = await createLogin(undefined, writeLog);
+    login.session.subscribe(sessionChanged);
+  }
+  return login;
+}
+
+async function restoreLogin() {
+  if (!window.isSecureContext || loginBusy || login) return;
+  loginBusy = true;
+  render();
+  try {
+    const client = await ensureLogin();
+    const result = await client.restore();
+    if (result.status === "locked") writeLog("保存済みの鍵はNostrログインからロック解除できます。");
+    else if (result.status === "failed") writeLog("Nostrログインを復元できませんでした。再ログインしてください。");
+  } catch {
+    writeLog("Nostrログインを復元できませんでした。再ログインしてください。");
+  } finally {
+    loginBusy = false;
+    render();
+  }
+}
+
 async function openLogin() {
   if (!scenes || loginBusy || sending) return;
   if (!window.isSecureContext) { writeLog("NostrログインにはHTTPSまたはlocalhostが必要です。"); return; }
   loginBusy = true;
   render();
   try {
-    if (!login) {
-      login = await createLogin(undefined, writeLog);
-      login.session.subscribe(sessionChanged);
-    }
-    if (account) await login.openAccount();
-    else await login.open();
+    const client = await ensureLogin();
+    if (account) await client.openAccount();
+    else await client.open();
   } catch (error) {
     writeLog("Nostrログイン失敗: " + safeAuthError(error));
   } finally {
@@ -309,6 +332,7 @@ async function initialize() {
     store = createEndingStore(scenes, storage, writeLog);
     writeLog("シナリオ読み込み完了");
     showTitle();
+    void restoreLogin();
   } catch (error) {
     scenes = undefined;
     writeLog(error?.message ?? String(error));
